@@ -519,11 +519,28 @@ class TestPlaintextTransportRefusal:
         yield
         mod.WS_CLIENT = None
 
-    def _build(self, **overrides):
+    def _build(self, get_response=None, **overrides):
         config = {"token": "tok", "client_id": "cid", "secret_key": "test-key"}
         config.update(overrides)
+        if get_response is None:
+            def get_response(req):
+                return MagicMock(data={}, status_code=200)
         with patch.dict("django.conf.settings.__dict__", {"CERBERUS_CONFIG": config}):
-            return CerberusMiddleware(lambda req: MagicMock(data={}, status_code=200))
+            return CerberusMiddleware(get_response)
+
+    def _drain_queue(self):
+        while not event_queue.empty():
+            try:
+                event_queue.get_nowait()
+            except thread_queue.Empty:
+                break
+
+    @staticmethod
+    def _errors(caplog):
+        return [
+            r.getMessage() for r in caplog.records
+            if r.name == "cerberus_django.middleware" and r.levelno == logging.ERROR
+        ]
 
     @patch("cerberus_django.middleware.ensure_background_thread")
     def test_refuses_plaintext_ws_to_remote_host(self, mock_bg, rf, caplog):
@@ -538,6 +555,8 @@ class TestPlaintextTransportRefusal:
             with caplog.at_level(logging.ERROR, logger="cerberus_django.middleware"):
                 mw = CerberusMiddleware(lambda req: HttpResponse("ok", status=200))
             assert mod.WS_CLIENT is None
+            assert mw._monitoring is False
+            mock_bg.assert_not_called()
             assert any(
                 r.levelno == logging.ERROR and "allow_insecure_transport" in r.getMessage()
                 for r in caplog.records
@@ -546,18 +565,93 @@ class TestPlaintextTransportRefusal:
 
     @patch("cerberus_django.middleware.ensure_background_thread")
     @patch("cerberus_django.middleware.fetch_secret_key")
-    def test_refuses_plaintext_backend_url_without_fetching(self, mock_fetch, mock_bg):
+    def test_refuses_plaintext_backend_url_without_fetching(self, mock_fetch, mock_bg, caplog):
         import cerberus_django.middleware as mod
 
         config = {
             "token": "tok", "client_id": "cid",
             "ws_url": "wss://ingest.example.com/ws/events",
-            "backend_url": "http://backend.example.com",
+            "backend_url": "http://backend.example.com/base?k=v",
         }
         with patch.dict("django.conf.settings.__dict__", {"CERBERUS_CONFIG": config}):
-            CerberusMiddleware(lambda req: MagicMock(data={}))
+            with caplog.at_level(logging.ERROR, logger="cerberus_django.middleware"):
+                mw = CerberusMiddleware(lambda req: MagicMock(data={}))
         mock_fetch.assert_not_called()
         assert mod.WS_CLIENT is None
+        assert mw._monitoring is False
+        errors = self._errors(caplog)
+        assert len(errors) == 1
+        assert (
+            "CERBERUS_CONFIG['backend_url'] uses http:// to backend.example.com"
+            in errors[0]
+        )
+        assert "Monitoring is disabled." in errors[0]
+        assert "http://backend.example.com" not in errors[0]
+        assert "k=v" not in errors[0]
+
+    @patch("cerberus_django.middleware.ensure_background_thread")
+    def test_non_string_ws_url_disables_monitoring(self, mock_bg, rf, caplog):
+        import cerberus_django.middleware as mod
+
+        with caplog.at_level(logging.ERROR, logger="cerberus_django.middleware"):
+            mw = self._build(ws_url=123)
+        assert mw._monitoring is False
+        assert mod.WS_CLIENT is None
+        mock_bg.assert_not_called()
+        errors = self._errors(caplog)
+        assert len(errors) == 1
+        assert "CERBERUS_CONFIG['ws_url'] is not a valid URL" in errors[0]
+        assert mw(rf.get("/test")).status_code == 200
+
+    @patch("cerberus_django.middleware.ensure_background_thread")
+    def test_refusal_clears_client_from_earlier_instance(self, mock_bg):
+        import cerberus_django.middleware as mod
+
+        self._build(ws_url="wss://ingest.example.com/ws/events")
+        assert mod.WS_CLIENT is not None
+        self._build(ws_url="ws://ingest.example.com/ws/events")
+        assert mod.WS_CLIENT is None
+
+    @patch("cerberus_django.middleware.ensure_background_thread")
+    def test_refused_instance_keeps_cerberus_metrics(self, mock_bg, rf):
+        seen = {}
+
+        def view(request):
+            request.cerberus_metrics["rows"] = 3
+            seen["metrics"] = dict(request.cerberus_metrics)
+            return MagicMock(
+                data={"ok": True, "_cerberus_metrics": {"rows": 3}}, status_code=200
+            )
+
+        mw = self._build(get_response=view, ws_url="ws://ingest.example.com/ws/events")
+        assert mw._monitoring is False
+        response = mw(rf.get("/test"))
+        assert seen["metrics"] == {"rows": 3}
+        assert response.data == {"ok": True}
+
+    def test_refused_instance_queues_nothing(self, rf, caplog):
+        """Runs the real background-thread starter (spied, not replaced): a
+        refused instance must not start it, and must queue no event."""
+        import cerberus_django.middleware as mod
+
+        self._drain_queue()
+        with patch.object(
+            mod, "ensure_background_thread", wraps=mod.ensure_background_thread
+        ) as spy_bg, patch.object(
+            mod.event_queue, "put_nowait", wraps=mod.event_queue.put_nowait
+        ) as spy_put:
+            # No secret_key, so a monitored instance would warn about
+            # sending the source IP in plaintext on its first request.
+            mw = self._build(ws_url="ws://ingest.example.com/ws/events", secret_key=None)
+            with caplog.at_level(logging.WARNING, logger="cerberus_django.middleware"):
+                response = mw(rf.post(
+                    "/test?q=1", data='{"password": "x"}', content_type="application/json"
+                ))
+        assert response.status_code == 200
+        spy_bg.assert_not_called()
+        spy_put.assert_not_called()
+        assert event_queue.empty()
+        assert "plaintext" not in caplog.text
 
     @patch("cerberus_django.middleware.ensure_background_thread")
     def test_allows_loopback_ws(self, mock_bg):

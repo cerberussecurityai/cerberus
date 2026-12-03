@@ -485,6 +485,17 @@ def _extract_response_body(response, head_bytes=RESPONSE_HEAD_BYTES_DEFAULT,
     }
 
 
+def _pop_response_metrics(response):
+    """Remove and return ``_cerberus_metrics`` from a response's ``data`` dict.
+
+    Returns None when the response has no such key.
+    """
+    if hasattr(response, 'data') and isinstance(response.data, dict):
+        if '_cerberus_metrics' in response.data:
+            return response.data.pop('_cerberus_metrics')
+    return None
+
+
 def _config_byte_knob(config, key, default):
     """Read a non-negative int sizing knob from CERBERUS_CONFIG, falling back
     to the default on a malformed value (middleware __init__ must never raise
@@ -515,6 +526,8 @@ class CerberusMiddleware:
     """
 
     def __init__(self, get_response):
+        global WS_CLIENT
+
         self.get_response = get_response
         self.config = dict(getattr(settings, 'CERBERUS_CONFIG', {}))
         self._warned_no_secret_key = False
@@ -537,9 +550,10 @@ class CerberusMiddleware:
         # Refuse plaintext ws:// / http:// to non-loopback hosts unless the
         # operator opts in. Checked before any network use so the API key is
         # never sent in the clear. Monitoring is disabled rather than raising:
-        # the customer's app must keep serving requests.
+        # the customer's app must keep serving requests. False only after a
+        # refusal; a refused instance captures and queues nothing.
+        self._monitoring = True
         allow_insecure = parse_flag(self.config.get('allow_insecure_transport'))
-        transport_ok = True
         try:
             for key in ('ws_url', 'backend_url'):
                 if self.config.get(key):
@@ -550,11 +564,11 @@ class CerberusMiddleware:
                         allow_insecure=allow_insecure,
                     )
         except InsecureTransportError as err:
-            transport_ok = False
+            self._monitoring = False
             logger.error(f"[Cerberus] {err} Monitoring is disabled.")
 
         # Auto-fetch secret_key from backend if not configured locally
-        if transport_ok and 'secret_key' not in self.config and 'backend_url' in self.config:
+        if self._monitoring and 'secret_key' not in self.config and 'backend_url' in self.config:
             if DEBUG_ENABLED:
                 logger.info(f"[Cerberus] Fetching secret key from backend: {self.config['backend_url']}")
             secret_key = fetch_secret_key(
@@ -568,11 +582,13 @@ class CerberusMiddleware:
                 logger.warning("[Cerberus] Failed to fetch secret key. PII will not be hashed.")
 
         # Initialize WebSocket client (protected by lock for thread safety)
-        if not transport_ok:
-            pass  # refused above; requests pass through unmonitored
+        if not self._monitoring:
+            # Refused above. Drop any client an earlier instance created, so
+            # no client exists while this configuration is in effect.
+            with _thread_lock:
+                WS_CLIENT = None
         elif 'ws_url' in self.config and 'token' in self.config and 'client_id' in self.config:
             with _thread_lock:
-                global WS_CLIENT
                 WS_CLIENT = AsyncWebSocketClient(
                     self.config['ws_url'],
                     self.config['token'],
@@ -584,7 +600,8 @@ class CerberusMiddleware:
             logger.warning("[Cerberus] WebSocket client not initialized. Missing ws_url, token, or client_id in CERBERUS_CONFIG")
 
         # Start background thread for processing events
-        ensure_background_thread()
+        if self._monitoring:
+            ensure_background_thread()
 
     def __call__(self, request):
         """Process a request and queue metrics for async transmission.
@@ -595,6 +612,14 @@ class CerberusMiddleware:
         """
         # Initialize custom_data attribute on the request object
         request.cerberus_metrics = {}
+
+        if not self._monitoring:
+            # Transport refused: pass the request through without capturing
+            # or queueing anything. Views that write metrics keep working,
+            # and the metrics key is still removed from the response.
+            response = self.get_response(request)
+            _pop_response_metrics(response)
+            return response
 
         # Extract request data BEFORE processing (body can only be read once)
         headers = _extract_headers(request, self.config.get('secret_key'))
@@ -609,11 +634,8 @@ class CerberusMiddleware:
         user_id = getattr(request, 'cerberus_user_id', None)
 
         # Extract metrics from response if they exist (sanitize to prevent leaks)
-        metrics = {}
-        if hasattr(response, 'data') and isinstance(response.data, dict):
-            if '_cerberus_metrics' in response.data:
-                raw_metrics = response.data.pop('_cerberus_metrics')
-                metrics = sanitize_dict(raw_metrics) if isinstance(raw_metrics, dict) else {}
+        raw_metrics = _pop_response_metrics(response)
+        metrics = sanitize_dict(raw_metrics) if isinstance(raw_metrics, dict) else {}
 
         # Capture the response body (opt-in; see __init__ for the
         # data-retention caveat)

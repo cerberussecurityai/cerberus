@@ -64,7 +64,7 @@ All configuration is done via the `CERBERUS_CONFIG` dictionary in your Django se
 | `secret_key` | No | HMAC secret key for PII hashing (auto-fetched if `backend_url` is set) |
 | `allow_insecure_transport` | No | Set to `True` to permit plaintext `ws://` / `http://` to non-loopback hosts. Default `False` |
 
-**Plaintext transport is refused by default.** If `ws_url` or `backend_url` uses `ws://` or `http://` with a host other than `localhost` or a loopback address (`127.0.0.0/8`, `::1`), the middleware logs an error, disables monitoring (no secret-key fetch, no events sent) and lets requests pass through unmonitored. Use `wss://` / `https://`, or set `allow_insecure_transport` to `True` for a trusted private network. Only `True`, `1`, or the strings `1`/`true`/`yes`/`on` enable it; anything else (including `"false"`) keeps it off.
+**Plaintext transport is refused by default (since 0.2.0).** If `ws_url` or `backend_url` uses `ws://` or `http://` with a host other than `localhost` or a loopback address (`127.0.0.0/8`, `::1`), or is not a valid URL, the middleware logs an error and turns monitoring off: it fetches no secret key, opens no connection, and captures and queues nothing. Requests pass through unchanged: `request.cerberus_metrics` still accepts values and `_cerberus_metrics` is still removed from responses, so views need no changes. Use `wss://` / `https://`, or set `allow_insecure_transport` to `True` for a trusted private network; the middleware then logs a warning at startup. Only `True`, `1`, or the strings `1`/`true`/`yes`/`on` enable it; anything else (including `"false"`) keeps it off.
 
 ### Example Configurations
 
