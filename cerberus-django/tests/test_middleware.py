@@ -590,6 +590,34 @@ class TestPlaintextTransportRefusal:
         assert "k=v" not in errors[0]
 
     @patch("cerberus_django.middleware.ensure_background_thread")
+    @patch("cerberus_django.middleware.fetch_secret_key")
+    def test_refused_ws_url_skips_secret_fetch_from_secure_backend(
+        self, mock_fetch, mock_bg, caplog
+    ):
+        """A refused ws_url turns monitoring off before the secret fetch,
+        even though backend_url would pass the check on its own."""
+        import cerberus_django.middleware as mod
+
+        config = {
+            "token": "tok", "client_id": "cid",
+            "ws_url": "ws://ingest.example.com/ws/events",
+            "backend_url": "https://ingest.example.com",
+        }
+        with patch.dict("django.conf.settings.__dict__", {"CERBERUS_CONFIG": config}):
+            with caplog.at_level(logging.ERROR, logger="cerberus_django.middleware"):
+                mw = CerberusMiddleware(lambda req: MagicMock(data={}))
+        mock_fetch.assert_not_called()
+        mock_bg.assert_not_called()
+        assert mw._monitoring is False
+        assert mod.WS_CLIENT is None
+        assert self._errors(caplog) == [
+            "[Cerberus] CERBERUS_CONFIG['ws_url'] uses ws:// to ingest.example.com, "
+            "which would send your Cerberus API key and events unencrypted. "
+            "Use wss://. To allow this for local testing, set "
+            "CERBERUS_CONFIG['allow_insecure_transport'] = True. Monitoring is disabled."
+        ]
+
+    @patch("cerberus_django.middleware.ensure_background_thread")
     def test_non_string_ws_url_disables_monitoring(self, mock_bg, rf, caplog):
         import cerberus_django.middleware as mod
 
