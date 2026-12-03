@@ -356,6 +356,23 @@ fn plaintext_ingest_to_remote_host_fails_policy_load() {
 }
 
 #[test]
+fn plaintext_ingest_accepted_by_opt_in_logs_a_warning_once() {
+    // The default test config reaches a non-loopback http:// ingest host
+    // only because it sets allowInsecureTransport: the policy loads, and
+    // says so once in the gateway log.
+    let (events, logs) =
+        run_pipeline_multi(vec![minimal_post()], config(), UnitHttpResponse::new(200));
+    assert_eq!(events.len(), 1, "the opt-in must still let the policy load");
+    let warning = format!(
+        "cerberus-flex-gateway: ingestService uses http:// to {INGEST_AUTHORITY} because \
+         allowInsecureTransport: true is set: the Cerberus API key and events travel \
+         unencrypted. Use this only for local testing."
+    );
+    let matching = logs.iter().filter(|l| l.contains(&warning)).count();
+    assert_eq!(matching, 1, "expected the opt-in warning once: {logs:#?}");
+}
+
+#[test]
 fn health_endpoint_is_skipped() {
     let req = UnitHttpRequest::get()
         .with_header(":scheme", "https")

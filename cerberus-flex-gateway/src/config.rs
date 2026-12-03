@@ -248,23 +248,69 @@ const INSECURE_TRANSPORT_OPT_IN: &str = "allowInsecureTransport: true";
 /// `https` and `wss` (case-insensitive) always pass. Any other scheme
 /// passes only for a loopback host or when `allow` is true. The error
 /// names the setting, the scheme and the host — never the full URL, so
-/// userinfo, paths and query strings are not echoed into the log.
+/// userinfo, paths and query strings are not echoed into the log — and
+/// suggests the secure scheme matching the refused one.
 fn require_secure(service: &pdk::hl::Service, setting: &str, allow: bool) -> anyhow::Result<()> {
+    let Some((scheme, host)) = plaintext_remote(service) else {
+        return Ok(());
+    };
+    if allow {
+        return Ok(());
+    }
+    let hint = secure_hint(&scheme);
+    Err(anyhow::anyhow!(
+        "cerberus-flex-gateway: {setting} uses {scheme}:// to {host}, which would send your \
+         Cerberus API key and events unencrypted. Use {hint}. To allow this for \
+         local testing, set {INSECURE_TRANSPORT_OPT_IN}."
+    ))
+}
+
+/// Warnings for the service URLs that [`parse`] accepted only because
+/// `allowInsecureTransport` is true: one per plaintext URL to a
+/// non-loopback host. Each names the setting, scheme and host only.
+/// Logged once at policy load.
+pub fn insecure_transport_warnings(config: &Config) -> Vec<String> {
+    if !config.allow_insecure_transport {
+        return Vec::new();
+    }
+    [
+        ("ingestService", Some(&config.ingest_service)),
+        ("backendUrl", config.backend_url.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(setting, service)| {
+        let (scheme, host) = plaintext_remote(service?)?;
+        Some(format!(
+            "{setting} uses {scheme}:// to {host} because {INSECURE_TRANSPORT_OPT_IN} is set: \
+             the Cerberus API key and events travel unencrypted. Use this only for local \
+             testing."
+        ))
+    })
+    .collect()
+}
+
+/// The lowercased scheme and host of a service URL that is plaintext to
+/// a non-loopback host; `None` for `https`/`wss` or a loopback host.
+fn plaintext_remote(service: &pdk::hl::Service) -> Option<(String, String)> {
     let uri = service.uri();
     let scheme = uri.scheme().to_ascii_lowercase();
-    if scheme == "https" || scheme == "wss" || allow {
-        return Ok(());
+    if scheme == "https" || scheme == "wss" {
+        return None;
     }
     let host = authority_host(uri.authority());
     if is_loopback_host(host) {
-        return Ok(());
+        return None;
     }
-    let host = host.to_ascii_lowercase();
-    Err(anyhow::anyhow!(
-        "cerberus-flex-gateway: {setting} uses {scheme}:// to {host}, which would send your \
-         Cerberus API key and events unencrypted. Use https:// or wss://. To allow this for \
-         local testing, set {INSECURE_TRANSPORT_OPT_IN}."
-    ))
+    Some((scheme, host.to_ascii_lowercase()))
+}
+
+/// The secure scheme to suggest in place of a refused plaintext one.
+fn secure_hint(scheme: &str) -> &'static str {
+    match scheme {
+        "http" => "https://",
+        "ws" => "wss://",
+        _ => "https:// or wss://",
+    }
 }
 
 /// The host of a URI authority (`[userinfo@]host[:port]`), with the
@@ -450,11 +496,97 @@ mod tests {
         assert!(
             msg.contains(
                 "ingestService uses http:// to ingest.example.com, which would send your \
-                 Cerberus API key and events unencrypted. Use https:// or wss://. To allow \
+                 Cerberus API key and events unencrypted. Use https://. To allow \
                  this for local testing, set allowInsecureTransport: true."
             ),
             "{msg}"
         );
+    }
+
+    #[test]
+    fn refusal_hint_matches_the_refused_scheme() {
+        // The PDK's URI parser rejects ws:// before this check runs, so
+        // the ws → wss:// hint is covered by secure_hint_per_scheme.
+        for (url, scheme, hint) in [
+            ("http://ingest.example.com", "http", "https://"),
+            ("HTTP://ingest.example.com", "http", "https://"),
+            ("h2://ingest.example.com", "h2", "https:// or wss://"),
+        ] {
+            let msg = refusal(&ingest_config(url));
+            let expected = format!(
+                "cerberus-flex-gateway: ingestService uses {scheme}:// to ingest.example.com, \
+                 which would send your Cerberus API key and events unencrypted. Use {hint}. \
+                 To allow this for local testing, set allowInsecureTransport: true."
+            );
+            assert_eq!(msg, expected, "{url}");
+        }
+    }
+
+    #[test]
+    fn secure_hint_per_scheme() {
+        assert_eq!(secure_hint("http"), "https://");
+        assert_eq!(secure_hint("ws"), "wss://");
+        assert_eq!(secure_hint("h2"), "https:// or wss://");
+        assert_eq!(secure_hint("ftp"), "https:// or wss://");
+    }
+
+    #[test]
+    fn parse_refuses_localhost_userinfo_lookalike() {
+        // `localhost` here is the userinfo; the host is ingest.example.com.
+        let msg = refusal(&ingest_config("http://localhost@ingest.example.com"));
+        assert!(msg.contains("http:// to ingest.example.com,"), "{msg}");
+        assert!(!msg.contains("localhost@"), "{msg}");
+    }
+
+    fn opt_in_warnings(json: &str) -> Vec<String> {
+        match parse(json.as_bytes()) {
+            Ok(config) => insecure_transport_warnings(&config),
+            Err(err) => panic!("config must be accepted: {json}: {err:#}"),
+        }
+    }
+
+    #[test]
+    fn opt_in_warns_for_each_plaintext_remote_url() {
+        let warnings = opt_in_warnings(
+            r#"{"ingestService":"http://user:hunter2@ingest.example.com/?k=v","backendUrl":"h2://backend.example.com","token":"test-api-key","allowInsecureTransport":true}"#,
+        );
+        assert_eq!(
+            warnings,
+            vec![
+                "ingestService uses http:// to ingest.example.com because \
+                 allowInsecureTransport: true is set: the Cerberus API key and events travel \
+                 unencrypted. Use this only for local testing."
+                    .to_string(),
+                "backendUrl uses h2:// to backend.example.com because \
+                 allowInsecureTransport: true is set: the Cerberus API key and events travel \
+                 unencrypted. Use this only for local testing."
+                    .to_string(),
+            ]
+        );
+        for warning in &warnings {
+            assert!(
+                !warning.contains("hunter2") && !warning.contains("user:") && !warning.contains("k=v"),
+                "{warning}"
+            );
+        }
+    }
+
+    #[test]
+    fn opt_in_is_silent_for_loopback_and_secure_urls() {
+        assert!(opt_in_warnings(
+            r#"{"ingestService":"http://127.0.0.1:9089","backendUrl":"http://localhost:8080","token":"test-api-key","allowInsecureTransport":true}"#,
+        )
+        .is_empty());
+        assert!(opt_in_warnings(
+            r#"{"ingestService":"https://ingest.example.com","backendUrl":"https://ingest.example.com","token":"test-api-key","allowInsecureTransport":true}"#,
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn no_warning_without_opt_in() {
+        assert!(opt_in_warnings(&ingest_config("http://[::1]:8080")).is_empty());
+        assert!(opt_in_warnings(&ingest_config("https://ingest.example.com")).is_empty());
     }
 
     #[test]

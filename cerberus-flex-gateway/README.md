@@ -62,6 +62,12 @@ is in **[INSTALL.md](./INSTALL.md)**.
 When upgrading in Local mode, copy the new `.wasm` before (or together
 with) a config that sets newer options — the schema rejects unknown
 fields, so an old `.wasm` given a new config fails policy load.
+Upgrading to 0.7.0 with an `http://` `ingestService` or `backendUrl` to
+a host other than `localhost`, `127.0.0.0/8` or `::1` is the exception:
+the 0.7.0 `.wasm` refuses that config unless it sets
+`allowInsecureTransport: true`, and an older `.wasm` rejects that field.
+Switch those URLs to `https://` before upgrading, or deploy the 0.7.0
+`.wasm` and the `allowInsecureTransport` config together.
 
 Reference:
 <https://docs.mulesoft.com/gateway/latest/flex-local-deploy-custom-policy>.
@@ -454,9 +460,11 @@ unless its host is `localhost`, a `127.0.0.0/8` address or `::1`, or
 `allowInsecureTransport` is `true` (local testing only). The error
 names the setting, scheme and host (never the full URL), for example:
 `ingestService uses http:// to ingest.example.com, which would send your
-Cerberus API key and events unencrypted. Use https:// or wss://. To allow
+Cerberus API key and events unencrypted. Use https://. To allow
 this for local testing, set allowInsecureTransport: true.` Check this before
-upgrading a deployment that points at a plaintext URL.
+upgrading a deployment that points at a plaintext URL. With
+`allowInsecureTransport: true`, the policy logs a warning at load for each
+plaintext URL it accepts only because of that setting.
 
 ## Verification
 
