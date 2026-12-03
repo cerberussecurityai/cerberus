@@ -130,7 +130,7 @@ def init_client(ws_url, api_key, client_id, *, allow_insecure=False):
     """Initialize the WebSocket client and start the background thread.
 
     Args:
-        ws_url: WebSocket URL for event_ingest backend
+        ws_url: WebSocket URL of the Cerberus ingest endpoint
         api_key: API key for authentication
         client_id: Client identifier
         allow_insecure: Permit plaintext ws:// to a non-loopback host

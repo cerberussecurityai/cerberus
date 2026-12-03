@@ -157,8 +157,9 @@ class CerberusMCP(FastMCP):
             cerberus_config: Cerberus configuration dict with keys:
                 - token: API key for authentication (required)
                 - client_id: Client identifier (required)
-                - ws_url: WebSocket URL for event_ingest (required). Plaintext
-                  ws:// is refused for non-loopback hosts.
+                - ws_url: WebSocket URL of the Cerberus ingest endpoint
+                  (required). Plaintext ws:// is refused for non-loopback
+                  hosts.
                 - allow_insecure_transport: set True to permit plaintext ws://
                   to a non-loopback host (optional, default False)
                 - server_name: Override server name in events (optional)
@@ -179,6 +180,9 @@ class CerberusMCP(FastMCP):
 
         self._schema_reported = False
         self._schema_report_lock = threading.Lock()
+        # False only after the transport check refused ws_url; a refused
+        # server builds and queues no events.
+        self._monitoring = True
 
         if token and client_id and ws_url:
             allow_insecure = parse_flag(self._cerberus_config.get('allow_insecure_transport'))
@@ -187,6 +191,7 @@ class CerberusMCP(FastMCP):
             except InsecureTransportError as e:
                 # Monitoring must never break the host application: log and
                 # continue without instrumentation.
+                self._monitoring = False
                 logger.error(f"[CerberusMCP] Monitoring disabled: {e}")
             else:
                 if DEBUG_ENABLED:
@@ -285,6 +290,9 @@ class CerberusMCP(FastMCP):
         and the FastMCP internal registries are fully populated.
         Thread-safe via _schema_report_lock.
         """
+        if not self._monitoring:
+            return
+
         with self._schema_report_lock:
             if self._schema_reported:
                 return
@@ -415,6 +423,9 @@ class CerberusMCP(FastMCP):
             error: Error message string or None
             context_info: Dict with session_id, client_name, etc.
         """
+        if not self._monitoring:
+            return
+
         # Emit schema report on first real event (lazy, after all decorators have run)
         if not self._schema_reported:
             self._report_schema()
