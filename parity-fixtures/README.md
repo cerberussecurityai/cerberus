@@ -19,6 +19,7 @@ fail and force the Rust port to update. **Don't skip these tests.**
 | `hash_pii.yaml`          | ✅ | ✅ | HMAC-SHA256 hex digests with a fixed test secret. |
 | `content_type.yaml`      | ✅ | ✅ | `application/json` substring matching for body capture. |
 | `sensitive_headers.yaml` | ✅ | ✅ | `SENSITIVE_HEADERS` set membership. |
+| `transport.yaml`         | ✅ | ✅ | Plaintext-transport check: `ok`, `refused` or `invalid` for a URL and opt-in. Python calls `require_secure_url`; Rust loads a config with the URL as `ingestService`. `http`/`https` only, since the PDK rejects `ws`/`wss`. |
 | `path_filter.yaml`       | ✗  | ✅ | Rust-only. Django scopes per-app via middleware inclusion. |
 | `custom_pii_rules.yaml`  | ✗  | ✅ | Rust-only *for now*. Customer scrub rules (`customSensitiveKeys` + `customPiiPatterns`) shipped in flex-gateway first; this fixture is the contract `cerberus-core` must match when the Python integrations adopt the feature. |
 | `sample_decision.yaml`   | ✗  | ✅ | Rust-only *for now*. Keyed-threshold sampling decision (`sampleBy: session`, flex-gateway 0.5.0); the contract the Python integrations and the Envoy bridge must match if they adopt sampling. |
