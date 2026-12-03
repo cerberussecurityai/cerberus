@@ -24,7 +24,17 @@ from datetime import datetime, timezone
 import websockets
 from django.conf import settings
 
-from cerberus_core import REDACTED, SENSITIVE_HEADERS, SENSITIVE_KEYS, hash_pii, normalize_ip, sanitize_dict
+from cerberus_core import (
+    REDACTED,
+    SENSITIVE_HEADERS,
+    SENSITIVE_KEYS,
+    InsecureTransportError,
+    hash_pii,
+    normalize_ip,
+    parse_flag,
+    require_secure_url,
+    sanitize_dict,
+)
 from .structs import CoreData
 from .utils import fetch_secret_key
 
@@ -497,6 +507,8 @@ class CerberusMiddleware:
         - ws_url: WebSocket URL for event_ingest backend
         - backend_url: HTTP URL for fetching secret key (optional)
         - secret_key: HMAC key for PII hashing (optional, auto-fetched if backend_url set)
+        - allow_insecure_transport: permit plaintext ws:// / http:// to non-loopback
+          hosts (optional, default False; otherwise monitoring is disabled)
         - capture_response_body: capture JSON response bodies (optional, default False)
         - response_head_bytes / response_tail_bytes: head+tail truncation caps
           for captured response bodies (optional; see _extract_response_body)
@@ -522,8 +534,27 @@ class CerberusMiddleware:
             logger.info("[Cerberus] Middleware initializing...")
             logger.info(f"[Cerberus] Config keys: {list(self.config.keys())}")
 
+        # Refuse plaintext ws:// / http:// to non-loopback hosts unless the
+        # operator opts in. Checked before any network use so the API key is
+        # never sent in the clear. Monitoring is disabled rather than raising:
+        # the customer's app must keep serving requests.
+        allow_insecure = parse_flag(self.config.get('allow_insecure_transport'))
+        transport_ok = True
+        try:
+            for key in ('ws_url', 'backend_url'):
+                if self.config.get(key):
+                    require_secure_url(
+                        self.config[key],
+                        setting=f"CERBERUS_CONFIG['{key}']",
+                        opt_in="CERBERUS_CONFIG['allow_insecure_transport'] = True",
+                        allow_insecure=allow_insecure,
+                    )
+        except InsecureTransportError as err:
+            transport_ok = False
+            logger.error(f"[Cerberus] {err} Monitoring is disabled.")
+
         # Auto-fetch secret_key from backend if not configured locally
-        if 'secret_key' not in self.config and 'backend_url' in self.config:
+        if transport_ok and 'secret_key' not in self.config and 'backend_url' in self.config:
             if DEBUG_ENABLED:
                 logger.info(f"[Cerberus] Fetching secret key from backend: {self.config['backend_url']}")
             secret_key = fetch_secret_key(
@@ -536,16 +567,10 @@ class CerberusMiddleware:
             else:
                 logger.warning("[Cerberus] Failed to fetch secret key. PII will not be hashed.")
 
-        # Warn if WebSocket URL is not using TLS
-        ws_url = self.config.get('ws_url', '')
-        if ws_url.startswith('ws://'):
-            logger.warning(
-                "[Cerberus] WebSocket URL uses unencrypted ws:// scheme. "
-                "Use wss:// in production to protect API keys and event data in transit."
-            )
-
         # Initialize WebSocket client (protected by lock for thread safety)
-        if 'ws_url' in self.config and 'token' in self.config and 'client_id' in self.config:
+        if not transport_ok:
+            pass  # refused above; requests pass through unmonitored
+        elif 'ws_url' in self.config and 'token' in self.config and 'client_id' in self.config:
             with _thread_lock:
                 global WS_CLIENT
                 WS_CLIENT = AsyncWebSocketClient(

@@ -506,3 +506,76 @@ class TestSourceIpHandling:
                 mw(rf.get("/one"))
                 mw(rf.get("/two"))
             assert caplog.text.count("plaintext") == 1
+
+
+class TestPlaintextTransportRefusal:
+    """Plaintext ws:// / http:// to non-loopback hosts disables monitoring."""
+
+    @pytest.fixture(autouse=True)
+    def _reset_ws_client(self):
+        import cerberus_django.middleware as mod
+
+        mod.WS_CLIENT = None
+        yield
+        mod.WS_CLIENT = None
+
+    def _build(self, **overrides):
+        config = {"token": "tok", "client_id": "cid", "secret_key": "test-key"}
+        config.update(overrides)
+        with patch.dict("django.conf.settings.__dict__", {"CERBERUS_CONFIG": config}):
+            return CerberusMiddleware(lambda req: MagicMock(data={}, status_code=200))
+
+    @patch("cerberus_django.middleware.ensure_background_thread")
+    def test_refuses_plaintext_ws_to_remote_host(self, mock_bg, rf, caplog):
+        import cerberus_django.middleware as mod
+        from django.http import HttpResponse
+
+        config = {
+            "token": "tok", "client_id": "cid", "secret_key": "test-key",
+            "ws_url": "ws://ingest.example.com/ws/events",
+        }
+        with patch.dict("django.conf.settings.__dict__", {"CERBERUS_CONFIG": config}):
+            with caplog.at_level(logging.ERROR, logger="cerberus_django.middleware"):
+                mw = CerberusMiddleware(lambda req: HttpResponse("ok", status=200))
+            assert mod.WS_CLIENT is None
+            assert any(
+                r.levelno == logging.ERROR and "allow_insecure_transport" in r.getMessage()
+                for r in caplog.records
+            )
+            assert mw(rf.get("/test")).status_code == 200
+
+    @patch("cerberus_django.middleware.ensure_background_thread")
+    @patch("cerberus_django.middleware.fetch_secret_key")
+    def test_refuses_plaintext_backend_url_without_fetching(self, mock_fetch, mock_bg):
+        import cerberus_django.middleware as mod
+
+        config = {
+            "token": "tok", "client_id": "cid",
+            "ws_url": "wss://ingest.example.com/ws/events",
+            "backend_url": "http://backend.example.com",
+        }
+        with patch.dict("django.conf.settings.__dict__", {"CERBERUS_CONFIG": config}):
+            CerberusMiddleware(lambda req: MagicMock(data={}))
+        mock_fetch.assert_not_called()
+        assert mod.WS_CLIENT is None
+
+    @patch("cerberus_django.middleware.ensure_background_thread")
+    def test_allows_loopback_ws(self, mock_bg):
+        import cerberus_django.middleware as mod
+
+        self._build(ws_url="ws://localhost:8001/ws/events")
+        assert mod.WS_CLIENT is not None
+
+    @patch("cerberus_django.middleware.ensure_background_thread")
+    def test_opt_in_allows_remote_plaintext(self, mock_bg):
+        import cerberus_django.middleware as mod
+
+        self._build(ws_url="ws://collector.internal/ws/events", allow_insecure_transport=True)
+        assert mod.WS_CLIENT is not None
+
+    @patch("cerberus_django.middleware.ensure_background_thread")
+    def test_opt_in_string_false_does_not_enable(self, mock_bg):
+        import cerberus_django.middleware as mod
+
+        self._build(ws_url="ws://collector.internal/ws/events", allow_insecure_transport="false")
+        assert mod.WS_CLIENT is None

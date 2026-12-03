@@ -62,6 +62,9 @@ All configuration is done via the `CERBERUS_CONFIG` dictionary in your Django se
 | `client_id` | Yes | Unique identifier for your application |
 | `backend_url` | No | HTTP URL to auto-fetch the HMAC secret key |
 | `secret_key` | No | HMAC secret key for PII hashing (auto-fetched if `backend_url` is set) |
+| `allow_insecure_transport` | No | Set to `True` to permit plaintext `ws://` / `http://` to non-loopback hosts. Default `False` |
+
+**Plaintext transport is refused by default.** If `ws_url` or `backend_url` uses `ws://` or `http://` with a host other than `localhost` or a loopback address (`127.0.0.0/8`, `::1`), the middleware logs an error, disables monitoring (no secret-key fetch, no events sent) and lets requests pass through unmonitored. Use `wss://` / `https://`, or set `allow_insecure_transport` to `True` for a trusted private network. Only `True`, `1`, or the strings `1`/`true`/`yes`/`on` enable it; anything else (including `"false"`) keeps it off.
 
 ### Example Configurations
 

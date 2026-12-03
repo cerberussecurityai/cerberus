@@ -26,12 +26,6 @@ def fetch_secret_key(backend_url: str, api_key: str, timeout: int = 5) -> Option
     Raises:
         requests.RequestException: On network/HTTP errors
     """
-    if not backend_url.startswith('https://'):
-        logger.warning(
-            "[Cerberus] backend_url does not use https://. "
-            "API key will be sent in plaintext. Use https:// in production."
-        )
-
     try:
         url = f"{backend_url.rstrip('/')}/api/secret-key"
         if DEBUG_ENABLED:
