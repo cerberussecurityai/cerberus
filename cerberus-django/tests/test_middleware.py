@@ -581,11 +581,12 @@ class TestPlaintextTransportRefusal:
         assert mw._monitoring is False
         errors = self._errors(caplog)
         assert len(errors) == 1
-        assert (
-            "CERBERUS_CONFIG['backend_url'] uses http:// to backend.example.com"
-            in errors[0]
+        assert errors[0] == (
+            "[Cerberus] CERBERUS_CONFIG['backend_url'] uses http:// to backend.example.com, "
+            "which would send your Cerberus API key and events unencrypted. "
+            "Use https://. To allow this for local testing, set "
+            "CERBERUS_CONFIG['allow_insecure_transport'] = True. Monitoring is disabled."
         )
-        assert "Monitoring is disabled." in errors[0]
         assert "http://backend.example.com" not in errors[0]
         assert "k=v" not in errors[0]
 
