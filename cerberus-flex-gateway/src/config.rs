@@ -499,21 +499,24 @@ mod tests {
         format!(r#"{{"ingestService":"{url}","token":"test-api-key"}}"#)
     }
 
+    /// The whole refusal error for a plaintext URL to a remote host.
+    fn refused_message(setting: &str, scheme: &str, host: &str, hint: &str) -> String {
+        format!(
+            "cerberus-flex-gateway: {setting} uses {scheme}:// to {host}, which would send \
+             your Cerberus API key and events unencrypted. Use {hint}. To allow this for \
+             local testing, set allowInsecureTransport: true."
+        )
+    }
+
     #[test]
     fn parse_refuses_http_ingest_to_remote_host() {
         let msg =
             refusal(r#"{"ingestService":"http://ingest.example.com","token":"t0k-must-not-log"}"#);
-        assert!(msg.contains("allowInsecureTransport"), "{msg}");
-        assert!(msg.contains("ingest.example.com"), "{msg}");
-        assert!(!msg.contains("t0k-must-not-log"), "{msg}");
-        assert!(
-            msg.contains(
-                "ingestService uses http:// to ingest.example.com, which would send your \
-                 Cerberus API key and events unencrypted. Use https://. To allow \
-                 this for local testing, set allowInsecureTransport: true."
-            ),
-            "{msg}"
+        assert_eq!(
+            msg,
+            refused_message("ingestService", "http", "ingest.example.com", "https://")
         );
+        assert!(!msg.contains("t0k-must-not-log"), "{msg}");
     }
 
     #[test]
@@ -547,7 +550,10 @@ mod tests {
     fn parse_refuses_localhost_userinfo_lookalike() {
         // `localhost` here is the userinfo; the host is ingest.example.com.
         let msg = refusal(&ingest_config("http://localhost@ingest.example.com"));
-        assert!(msg.contains("http:// to ingest.example.com,"), "{msg}");
+        assert_eq!(
+            msg,
+            refused_message("ingestService", "http", "ingest.example.com", "https://")
+        );
         assert!(!msg.contains("localhost@"), "{msg}");
     }
 
@@ -640,11 +646,10 @@ mod tests {
         let msg = refusal(
             r#"{"ingestService":"https://ingest.example.com","backendUrl":"http://ingest.example.com","token":"test-api-key"}"#,
         );
-        assert!(
-            msg.contains("backendUrl uses http:// to ingest.example.com"),
-            "{msg}"
+        assert_eq!(
+            msg,
+            refused_message("backendUrl", "http", "ingest.example.com", "https://")
         );
-        assert!(msg.contains("allowInsecureTransport: true"), "{msg}");
     }
 
     #[test]
@@ -657,18 +662,34 @@ mod tests {
 
     #[test]
     fn parse_refuses_non_loopback_ip_and_other_plaintext_schemes() {
-        for (url, shown) in [
-            ("http://10.0.0.5:8080", "http:// to 10.0.0.5,"),
-            ("http://0.0.0.0", "http:// to 0.0.0.0,"),
-            ("http://[2001:db8::1]:8080", "http:// to 2001:db8::1,"),
+        for (url, scheme, host, hint) in [
+            ("http://10.0.0.5:8080", "http", "10.0.0.5", "https://"),
+            ("http://0.0.0.0", "http", "0.0.0.0", "https://"),
+            (
+                "http://[2001:db8::1]:8080",
+                "http",
+                "2001:db8::1",
+                "https://",
+            ),
             (
                 "HTTP://Ingest.Example.com",
-                "http:// to ingest.example.com,",
+                "http",
+                "ingest.example.com",
+                "https://",
             ),
-            ("h2://ingest.example.com", "h2:// to ingest.example.com,"),
+            (
+                "h2://ingest.example.com",
+                "h2",
+                "ingest.example.com",
+                "https:// or wss://",
+            ),
         ] {
             let msg = refusal(&ingest_config(url));
-            assert!(msg.contains(shown), "{url}: {msg}");
+            assert_eq!(
+                msg,
+                refused_message("ingestService", scheme, host, hint),
+                "{url}"
+            );
         }
     }
 
@@ -677,7 +698,10 @@ mod tests {
         let msg = refusal(&ingest_config(
             "http://user:hunter2@ingest.example.com/?k=v",
         ));
-        assert!(msg.contains("to ingest.example.com,"), "{msg}");
+        assert_eq!(
+            msg,
+            refused_message("ingestService", "http", "ingest.example.com", "https://")
+        );
         assert!(
             !msg.contains("hunter2") && !msg.contains("user:") && !msg.contains("k=v"),
             "{msg}"
