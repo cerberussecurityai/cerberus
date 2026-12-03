@@ -82,6 +82,7 @@ mod generated;
 /// otherwise private.
 #[doc(hidden)]
 pub mod __test_exports {
+    pub use crate::config::parse as parse_config;
     pub use crate::hash::{hash_pii, normalize_ip};
     pub use crate::path_filter::PathFilter;
     pub use crate::pii_rules::{CompiledPiiRules, PiiPatternConfig};
