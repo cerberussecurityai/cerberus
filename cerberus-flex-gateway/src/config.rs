@@ -245,12 +245,25 @@ const INSECURE_TRANSPORT_OPT_IN: &str = "allowInsecureTransport: true";
 /// Refuse a service URL that would send the API key and events
 /// unencrypted.
 ///
-/// `https` and `wss` (case-insensitive) always pass. Any other scheme
-/// passes only for a loopback host or when `allow` is true. The error
-/// names the setting, the scheme and the host — never the full URL, so
-/// userinfo, paths and query strings are not echoed into the log — and
-/// suggests the secure scheme matching the refused one.
+/// A URL with no host is refused as not a valid URL whatever its scheme
+/// and whatever `allow`, so that check runs first. Then `https` and
+/// `wss` (case-insensitive) pass; any other scheme passes only for a
+/// loopback host or when `allow` is true. The error names the setting,
+/// the scheme and the host — never the full URL, so userinfo, paths and
+/// query strings are not echoed into the log — and suggests the secure
+/// scheme matching the refused one.
+///
+/// The PDK's URI parser already rejects an empty authority (`http://`,
+/// `https:///x`, `http://user@`) while deserializing; what reaches here
+/// without a host is an authority that is only userinfo, a port or empty
+/// brackets, such as `https://:8443` or `http://[]`.
 fn require_secure(service: &pdk::hl::Service, setting: &str, allow: bool) -> anyhow::Result<()> {
+    if authority_host(service.uri().authority()).is_empty() {
+        return Err(anyhow::anyhow!(
+            "cerberus-flex-gateway: {setting} is not a valid URL. Use a well-formed \
+             https:// or wss:// URL."
+        ));
+    }
     let Some((scheme, host)) = plaintext_remote(service) else {
         return Ok(());
     };
@@ -669,6 +682,92 @@ mod tests {
             !msg.contains("hunter2") && !msg.contains("user:") && !msg.contains("k=v"),
             "{msg}"
         );
+    }
+
+    fn opt_in_config(setting: &str, url: &str, allow: bool) -> String {
+        let ingest = if setting == "ingestService" {
+            url
+        } else {
+            "https://ingest.example.com"
+        };
+        let backend = if setting == "backendUrl" {
+            format!(r#","backendUrl":"{url}""#)
+        } else {
+            String::new()
+        };
+        format!(
+            r#"{{"ingestService":"{ingest}"{backend},"token":"test-api-key","allowInsecureTransport":{allow}}}"#
+        )
+    }
+
+    /// URLs the PDK parses as a `Service` (the authority is not empty)
+    /// but that name no host, so they reach [`require_secure`].
+    const HOSTLESS_URLS: [&str; 8] = [
+        "http://:8080",
+        "http://:",
+        "https://:8443",
+        "HTTPS://:8443",
+        "h2://:80",
+        "http://user@:8080",
+        "https://user:hunter2@:8443/?k=v",
+        "http://[]",
+    ];
+
+    #[test]
+    fn hostless_url_is_invalid_whatever_scheme_or_opt_in() {
+        // The host check runs before the secure-scheme and opt-in
+        // shortcuts, so neither https nor allowInsecureTransport lets a
+        // URL without a host through.
+        let mut wrong = Vec::new();
+        for setting in ["ingestService", "backendUrl"] {
+            let expected = format!(
+                "cerberus-flex-gateway: {setting} is not a valid URL. Use a well-formed \
+                 https:// or wss:// URL."
+            );
+            for url in HOSTLESS_URLS {
+                for allow in [false, true] {
+                    let got = match parse(opt_in_config(setting, url, allow).as_bytes()) {
+                        Ok(_) => "accepted".to_string(),
+                        Err(err) => format!("{err:#}"),
+                    };
+                    if got != expected {
+                        wrong.push(format!("{setting}={url} allow={allow}: {got}"));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn pdk_rejects_empty_authority_before_require_secure() {
+        // The PDK's URI parser refuses these while deserializing, so they
+        // never reach require_secure. Pinned here so a PDK upgrade that
+        // starts accepting one is caught: it would then need a case in
+        // hostless_url_is_invalid_whatever_scheme_or_opt_in.
+        for url in [
+            "http://",
+            "https://",
+            "HTTPS://",
+            "h2://",
+            "http:///x",
+            "https:///x",
+            "http://?k=v",
+            "https://#frag",
+            "http://user@",
+            "https://user:pw@",
+            "wss://",
+            "ws://",
+        ] {
+            for allow in [false, true] {
+                let msg = refusal(&opt_in_config("ingestService", url, allow));
+                assert!(
+                    msg.starts_with("cerberus-flex-gateway: failed to parse config: "),
+                    "{url} allow={allow}: {msg}"
+                );
+                assert!(!msg.contains("is not a valid URL"), "{url}: {msg}");
+            }
+        }
     }
 
     /// `make build-asset-files` regenerates src/generated/config.rs and
