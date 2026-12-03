@@ -1,3 +1,5 @@
+import logging
+
 import pytest
 
 from cerberus_envoy_ai_gateway.config import (
@@ -167,6 +169,37 @@ def test_opt_in_allows_plaintext(monkeypatch):
     config = Config.from_env()
     assert config.ingest_service == "http://stub-ingest:9089"
     assert config.backend_url == "http://stub-ingest:9089"
+
+
+def test_opt_in_logs_a_warning_per_plaintext_url(monkeypatch, caplog):
+    monkeypatch.setenv("CERBERUS_TOKEN", "sk_test")
+    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "http://stub-ingest:9089/v1?k=v")
+    monkeypatch.setenv("CERBERUS_BACKEND_URL", "http://stub-backend:9090")
+    monkeypatch.setenv("CERBERUS_ALLOW_INSECURE_TRANSPORT", "true")
+    with caplog.at_level(logging.WARNING, logger="cerberus_core.transport"):
+        Config.from_env()
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "cerberus_core.transport" and r.levelno == logging.WARNING
+    ]
+    suffix = (
+        " because CERBERUS_ALLOW_INSECURE_TRANSPORT=true is set: the Cerberus API key "
+        "and events travel unencrypted. Use this only for local testing."
+    )
+    assert warnings == [
+        "CERBERUS_INGEST_SERVICE uses http:// to stub-ingest" + suffix,
+        "CERBERUS_BACKEND_URL uses http:// to stub-backend" + suffix,
+    ]
+
+
+def test_loopback_logs_no_transport_warning(monkeypatch, caplog):
+    monkeypatch.setenv("CERBERUS_TOKEN", "sk_test")
+    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "http://127.0.0.1:9089")
+    monkeypatch.setenv("CERBERUS_ALLOW_INSECURE_TRANSPORT", "true")
+    with caplog.at_level(logging.WARNING, logger="cerberus_core.transport"):
+        Config.from_env()
+    assert not [r for r in caplog.records if r.name == "cerberus_core.transport"]
 
 
 def test_extra_attributes_parsed_and_deduped(monkeypatch):

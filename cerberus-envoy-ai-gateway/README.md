@@ -61,7 +61,7 @@ feed tool discovery.
 | Variable | Required | Default | Purpose |
 |---|:---:|---|---|
 | `CERBERUS_INGEST_SERVICE` | ✓ | — | Cerberus backend URL. The bridge POSTs to `{value}/v1/ingest/batch`. Must be `https://` (see `CERBERUS_ALLOW_INSECURE_TRANSPORT`). |
-| `CERBERUS_ALLOW_INSECURE_TRANSPORT` | | `false` | The bridge refuses to start when `CERBERUS_INGEST_SERVICE` or `CERBERUS_BACKEND_URL` is plaintext `http://`, because the API key would travel unencrypted. Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`) are always allowed. Set `true` only for local testing against a plaintext endpoint. |
+| `CERBERUS_ALLOW_INSECURE_TRANSPORT` | | `false` | Since 0.2.0, the bridge refuses to start when `CERBERUS_INGEST_SERVICE` or `CERBERUS_BACKEND_URL` is plaintext `http://`, because the API key would travel unencrypted. Loopback hosts (`localhost`, `127.0.0.0/8`, `::1`) are always allowed. Set `true` only for local testing against a plaintext endpoint; the bridge then logs a warning at startup for each plaintext URL it accepts this way. |
 | `CERBERUS_TOKEN` (or `CERBERUS_TOKEN_FILE`) | ✓ | — | Cerberus API key, sent as `X-API-Key`. |
 | `CERBERUS_SECRET_KEY` | | unset | HMAC-SHA256 key for PII hashing. Inline alternative to `CERBERUS_BACKEND_URL`. |
 | `CERBERUS_BACKEND_URL` | | unset | Must be `https://`, like the ingest URL. Fetch the HMAC key from `{value}/api/secret-key` at startup, with bounded retry (see the three `CERBERUS_SECRET_FETCH_*` knobs below). If the key can't be obtained, IPs are sent unhashed. |
