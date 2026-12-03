@@ -15,7 +15,16 @@ from pathlib import Path
 import pytest
 import yaml
 
-from cerberus_core import REDACTED, SENSITIVE_HEADERS, SENSITIVE_KEYS, hash_pii, normalize_ip, sanitize_dict
+from cerberus_core import (
+    REDACTED,
+    SENSITIVE_HEADERS,
+    SENSITIVE_KEYS,
+    InsecureTransportError,
+    hash_pii,
+    normalize_ip,
+    require_secure_url,
+    sanitize_dict,
+)
 from cerberus_django.middleware import _matches_json_content_type
 
 # parity-fixtures is a sibling of cerberus-django/, so we resolve relative
@@ -77,6 +86,34 @@ def test_sensitive_headers_parity(case):
     assert actual == case["expected_sensitive"], (
         f"{case['name']!r}: got {actual!r}, "
         f"expected {case['expected_sensitive']!r}"
+    )
+
+
+TRANSPORT_SETTING = "parity_url"
+TRANSPORT_INVALID_MESSAGE = (
+    f"{TRANSPORT_SETTING} is not a valid URL. Use a well-formed https:// or wss:// URL."
+)
+
+
+def _transport_outcome(url, allow_insecure):
+    """Classify require_secure_url's verdict as ok, refused or invalid."""
+    try:
+        require_secure_url(
+            url,
+            setting=TRANSPORT_SETTING,
+            opt_in="parity_opt_in",
+            allow_insecure=allow_insecure,
+        )
+    except InsecureTransportError as exc:
+        return "invalid" if str(exc) == TRANSPORT_INVALID_MESSAGE else "refused"
+    return "ok"
+
+
+@pytest.mark.parametrize("case", _load("transport.yaml"))
+def test_transport_parity(case):
+    actual = _transport_outcome(case["input"]["url"], case["input"]["allow_insecure"])
+    assert actual == case["expected"], (
+        f"{case['name']!r}: got {actual!r}, expected {case['expected']!r}"
     )
 
 

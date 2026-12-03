@@ -82,6 +82,7 @@ mod generated;
 /// otherwise private.
 #[doc(hidden)]
 pub mod __test_exports {
+    pub use crate::config::parse as parse_config;
     pub use crate::hash::{hash_pii, normalize_ip};
     pub use crate::path_filter::PathFilter;
     pub use crate::pii_rules::{CompiledPiiRules, PiiPatternConfig};
@@ -1210,6 +1211,9 @@ async fn configure(
     // secretKey). `config::parse` also scrubs those values from serde's
     // own message.
     let config = config::parse(&bytes)?;
+    for warning in config::insecure_transport_warnings(&config) {
+        logger::warn!("cerberus-flex-gateway: {}", warning);
+    }
 
     // Token normalization — trim whitespace defensively. A pasted token
     // with a trailing newline silently 403s every batch otherwise.

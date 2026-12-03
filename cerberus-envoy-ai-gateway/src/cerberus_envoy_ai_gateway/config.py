@@ -9,6 +9,8 @@ gateway integrations meet a familiar surface.
 import os
 from dataclasses import dataclass, field
 
+from cerberus_core import InsecureTransportError, require_secure_url
+
 # The ingest API caps both batch size and per-event size. We stay under both
 # client-side rather than discovering it at POST time, and leave headroom on
 # the per-event cap because the event grows on the way in: identifying fields
@@ -51,6 +53,19 @@ def _env_bool(name: str, default: bool) -> bool:
     if value in ("0", "false", "no", "off"):
         return False
     raise ConfigError(f"{name} must be a boolean (got {raw!r})")
+
+
+def _require_secure(setting: str, url: str, allow_insecure: bool) -> None:
+    """Refuse a plaintext URL, since the API key travels to it."""
+    try:
+        require_secure_url(
+            url,
+            setting=setting,
+            opt_in="CERBERUS_ALLOW_INSECURE_TRANSPORT=true",
+            allow_insecure=allow_insecure,
+        )
+    except InsecureTransportError as err:
+        raise ConfigError(str(err)) from None
 
 
 def _env_attribute_list(name: str, maximum: int) -> tuple[str, ...]:
@@ -154,6 +169,9 @@ class Config:
                 f"(got {ingest_service!r})"
             )
 
+        allow_insecure = _env_bool("CERBERUS_ALLOW_INSECURE_TRANSPORT", False)
+        _require_secure("CERBERUS_INGEST_SERVICE", ingest_service, allow_insecure)
+
         token = (os.environ.get("CERBERUS_TOKEN") or "").strip()
         token_file = (os.environ.get("CERBERUS_TOKEN_FILE") or "").strip()
         if not token and token_file:
@@ -175,6 +193,8 @@ class Config:
             raise ConfigError(
                 f"CERBERUS_BACKEND_URL must start with http:// or https:// (got {backend_url!r})"
             )
+        if backend_url:
+            _require_secure("CERBERUS_BACKEND_URL", backend_url, allow_insecure)
 
         log_level = (os.environ.get("CERBERUS_LOG_LEVEL") or "info").strip().lower()
         if log_level not in _LOG_LEVELS:

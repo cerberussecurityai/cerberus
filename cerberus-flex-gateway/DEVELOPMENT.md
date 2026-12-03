@@ -145,7 +145,10 @@ make run              # docker compose up — blocks the terminal
 - `playground-echo-1` — `mendhak/http-https-echo` playing two roles:
   - the **upstream** the gateway routes traffic to
   - the **mock Cerberus backend** that the policy POSTs sanitized batches to
-    (because `playground/config/api.yaml` sets `ingestService: http://echo:8080`)
+    (because `playground/config/api.yaml` sets `ingestService: http://echo:8080`).
+    The mock speaks plain HTTP on a non-loopback host, which the policy refuses
+    at load unless `allowInsecureTransport: true` is set — the playground config
+    sets it. Never set it outside local testing.
 
 Look for these in the logs to confirm a clean boot:
 

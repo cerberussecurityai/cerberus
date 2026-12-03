@@ -1,6 +1,8 @@
 """Tests for cerberus_mcp server instrumentation."""
 
 import asyncio
+import logging
+import queue
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -70,7 +72,71 @@ class TestCerberusMCPInit:
     def test_initializes_transport_with_complete_config(self, mock_init):
         config = {"token": "tok", "client_id": "cid", "ws_url": "wss://backend:8765"}
         mcp = CerberusMCP("test-server", cerberus_config=config)
-        mock_init.assert_called_once_with("wss://backend:8765", "tok", "cid")
+        mock_init.assert_called_once_with(
+            "wss://backend:8765", "tok", "cid", allow_insecure=False
+        )
+
+    @patch("cerberus_mcp.server.init_client")
+    def test_allow_insecure_transport_is_forwarded(self, mock_init):
+        config = {
+            "token": "tok", "client_id": "cid", "ws_url": "ws://ingest.example.com/ws",
+            "allow_insecure_transport": "true",
+        }
+        CerberusMCP("test-server", cerberus_config=config)
+        mock_init.assert_called_once_with(
+            "ws://ingest.example.com/ws", "tok", "cid", allow_insecure=True
+        )
+
+    @patch("cerberus_mcp.transport._ensure_background_thread")
+    def test_server_refusal_logs_and_runs_unmonitored(self, mock_bg, caplog):
+        import logging
+        import cerberus_mcp.transport as transport_mod
+        config = {
+            "token": "tok-secret-value", "client_id": "c",
+            "ws_url": "ws://ingest.example.com/ws",
+        }
+        with patch("cerberus_mcp.transport._ws_client", None):
+            with caplog.at_level(logging.ERROR, logger="cerberus_mcp.server"):
+                mcp = CerberusMCP("s", cerberus_config=config)
+            assert transport_mod._ws_client is None
+        assert mcp._monitoring is False
+        mock_bg.assert_not_called()
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert len(errors) == 1
+        record = errors[0]
+        message = record.getMessage()
+        assert record.name == "cerberus_mcp.server"
+        assert message == (
+            "[CerberusMCP] Monitoring disabled: cerberus_config['ws_url'] uses ws:// "
+            "to ingest.example.com, which would send your Cerberus API key and events "
+            "unencrypted. Use wss://. To allow this for local testing, set "
+            "cerberus_config['allow_insecure_transport'] = True."
+        )
+        assert "tok-secret-value" not in message
+        assert "/ws" not in caplog.text
+
+    @patch("cerberus_mcp.transport._ensure_background_thread")
+    def test_non_string_ws_url_logs_and_runs_unmonitored(self, mock_bg, caplog):
+        import logging
+        import cerberus_mcp.transport as transport_mod
+        config = {"token": "tok", "client_id": "c", "ws_url": 123}
+        with patch("cerberus_mcp.transport._ws_client", None):
+            with caplog.at_level(logging.ERROR, logger="cerberus_mcp.server"):
+                mcp = CerberusMCP("s", cerberus_config=config)
+            assert transport_mod._ws_client is None
+        assert mcp._monitoring is False
+        mock_bg.assert_not_called()
+        errors = [
+            r.getMessage() for r in caplog.records
+            if r.name == "cerberus_mcp.server" and r.levelno == logging.ERROR
+        ]
+        assert len(errors) == 1
+        assert "cerberus_config['ws_url'] is not a valid URL" in errors[0]
+
+    @patch("cerberus_mcp.server.init_client")
+    def test_monitoring_on_with_complete_config(self, mock_init):
+        config = {"token": "tok", "client_id": "cid", "ws_url": "wss://backend:8765"}
+        assert CerberusMCP("s", cerberus_config=config)._monitoring is True
 
     @patch("cerberus_mcp.server.init_client")
     def test_does_not_initialize_with_missing_config(self, mock_init):
@@ -216,3 +282,54 @@ class TestSchemeField:
 
         event = mock_queue.call_args[0][0]
         assert event.scheme == "mcp"
+
+
+class TestRefusedServerIsQuiet:
+    """A server whose ws_url was refused builds and queues no events."""
+
+    REFUSED = {"token": "tok", "client_id": "cid", "ws_url": "ws://ingest.example.com/ws"}
+
+    @staticmethod
+    def _register_and_call(mcp):
+        @mcp.tool()
+        def lookup(query: str) -> str:
+            return "result"
+
+        @mcp.resource("config://settings")
+        def settings() -> str:
+            return "{}"
+
+        @mcp.prompt()
+        def greet() -> str:
+            return "hello"
+
+        for _ in range(3):
+            assert lookup(query="hi") == "result"
+            assert settings() == "{}"
+            assert greet() == "hello"
+
+    def test_refused_server_queues_nothing(self):
+        import cerberus_mcp.transport as transport_mod
+
+        while not transport_mod.event_queue.empty():
+            transport_mod.event_queue.get_nowait()
+        with patch("cerberus_mcp.transport._ws_client", None), patch(
+            "cerberus_mcp.server.queue_event", wraps=transport_mod.queue_event
+        ) as spy_queue:
+            mcp = CerberusMCP("s", cerberus_config=self.REFUSED)
+            assert mcp._monitoring is False
+            self._register_and_call(mcp)
+        spy_queue.assert_not_called()
+        assert transport_mod.event_queue.empty()
+
+    def test_refused_server_logs_no_queue_full(self, caplog):
+        full = queue.Queue(maxsize=1)
+        full.put_nowait("sentinel")
+        with patch("cerberus_mcp.transport._ws_client", None), patch(
+            "cerberus_mcp.transport.event_queue", full
+        ):
+            mcp = CerberusMCP("s", cerberus_config=self.REFUSED)
+            with caplog.at_level(logging.WARNING, logger="cerberus_mcp"):
+                self._register_and_call(mcp)
+        assert "Event queue full" not in caplog.text
+        assert full.qsize() == 1

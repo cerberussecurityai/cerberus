@@ -22,7 +22,7 @@ mcp = CerberusMCP(
     cerberus_config={
         "token": "your-api-key",
         "client_id": "your-client-id",
-        "ws_url": "wss://your-cerberus-backend:8765",
+        "ws_url": "wss://<your-ingest-host>/ws/events",
     }
 )
 
@@ -57,7 +57,8 @@ Events are sent asynchronously via WebSocket to the Cerberus event_ingest backen
 |-----|----------|-------------|
 | `token` | Yes | API key for Cerberus authentication |
 | `client_id` | Yes | Client identifier for your MCP server |
-| `ws_url` | Yes | WebSocket URL of your Cerberus event_ingest server |
+| `ws_url` | Yes | WebSocket URL of your Cerberus ingest endpoint. Use `wss://`: since 0.2.0, plaintext `ws://` is refused unless the host is loopback (`localhost`, `127.0.0.0/8`, `::1`) or `allow_insecure_transport` is set. A refused server logs an error and runs without monitoring: your tools, resources and prompts work as before, and no events are built or sent. |
+| `allow_insecure_transport` | No | Set `True` to permit plaintext `ws://` to a non-loopback host. Your API key is then sent unencrypted and a warning is logged at startup; use only on a trusted network. Default `False`. |
 | `server_name` | No | Override server name in events (defaults to MCP server name) |
 | `secret_key` | No | HMAC key for pseudonymizing source IPs. **Without it, source IPs are transmitted in the clear** and the package logs a single warning. Share the same key across integrations so digests correlate. |
 

@@ -17,10 +17,13 @@ spec:
         # `docker compose up` loads without the cargo toolchain.
         # (`make run` re-patches this from $(POLICY_REF_NAME) on rebuild —
         # commit the new name here when the policy version bumps.)
-        name: cerberus-flex-gateway-flex-v0-5
+        name: cerberus-flex-gateway-flex-v0-7
         namespace: default
       config:
         ingestService: http://echo:8080
+        # The local mock backend speaks plain HTTP on a non-loopback
+        # host, which the policy refuses without this opt-in.
+        allowInsecureTransport: true
         token: dev-token
         # Local-mode hashing: comment out secretKey to test the
         # "no secret → raw PII + warn log" fallback path.

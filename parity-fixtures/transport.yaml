@@ -1,0 +1,190 @@
+# Parity fixtures for the plaintext-transport check: may the Cerberus API
+# key and events be sent to this URL?
+#
+# Python: cerberus_core.require_secure_url(url, ..., allow_insecure=...).
+# Rust:   cerberus-flex-gateway's config::parse, with the URL as
+#         ingestService and allowInsecureTransport set from allow_insecure.
+#
+# The rule, in order:
+#   1. A URL that cannot be parsed or has no host is invalid, whatever its
+#      scheme and whatever allow_insecure.
+#   2. https (any case) is ok.
+#   3. Plaintext to a loopback host is ok: exactly `localhost` (any case),
+#      127.0.0.0/8, or ::1. Lookalikes such as localhost.example.com are
+#      not loopback.
+#   4. Plaintext to any other host is ok with allow_insecure, refused
+#      without it.
+#
+# expected is one of:
+#   ok       Python raises nothing; Rust's parse returns Ok.
+#   refused  Python raises InsecureTransportError with the "uses {scheme}://
+#            to {host}" message; Rust's error is that refusal.
+#   invalid  Python raises InsecureTransportError with the "is not a valid
+#            URL" message; Rust's error is that message or the PDK's own
+#            URI parse error, which rejects some host-less URLs (http://,
+#            https:///x) before the policy's check runs.
+#
+# Only http:// and https:// URLs appear here: the Flex Gateway settings are
+# HTTP services and the PDK rejects ws:// and wss://. ws/wss are covered by
+# cerberus-core's own tests.
+#
+# ::ffff:127.0.0.1 (IPv4-mapped loopback) is deliberately left out: Python
+# 3.13+ treats it as loopback, while Python 3.9-3.12 and Rust do not.
+cases:
+  # --- Secure scheme ---
+
+  - name: https_remote_ok
+    input:
+      url: "https://ingest.example.com"
+      allow_insecure: false
+    expected: ok
+
+  - name: https_uppercase_scheme_ok
+    input:
+      url: "HTTPS://ingest.example.com"
+      allow_insecure: false
+    expected: ok
+
+  - name: https_remote_with_opt_in_ok
+    input:
+      url: "https://ingest.example.com"
+      allow_insecure: true
+    expected: ok
+
+  # --- Plaintext to a remote host ---
+
+  - name: http_remote_refused
+    input:
+      url: "http://ingest.example.com"
+      allow_insecure: false
+    expected: refused
+
+  - name: http_remote_with_opt_in_ok
+    input:
+      url: "http://ingest.example.com"
+      allow_insecure: true
+    expected: ok
+
+  - name: http_uppercase_scheme_remote_refused
+    input:
+      url: "HTTP://ingest.example.com"
+      allow_insecure: false
+    expected: refused
+
+  - name: http_private_ipv4_refused
+    input:
+      url: "http://10.0.0.5:8080"
+      allow_insecure: false
+    expected: refused
+
+  - name: http_non_loopback_ipv6_refused
+    input:
+      url: "http://[2001:db8::1]:8080"
+      allow_insecure: false
+    expected: refused
+
+  # --- Plaintext to loopback ---
+
+  - name: http_localhost_with_port_ok
+    input:
+      url: "http://localhost:8080"
+      allow_insecure: false
+    expected: ok
+
+  - name: http_localhost_uppercase_ok
+    input:
+      url: "http://LOCALHOST"
+      allow_insecure: false
+    expected: ok
+
+  - name: http_ipv4_loopback_with_port_ok
+    input:
+      url: "http://127.0.0.1:9089"
+      allow_insecure: false
+    expected: ok
+
+  - name: http_ipv4_loopback_top_of_range_ok
+    # All of 127.0.0.0/8 is loopback, not just 127.0.0.1.
+    input:
+      url: "http://127.255.255.255"
+      allow_insecure: false
+    expected: ok
+
+  - name: http_ipv6_loopback_with_port_ok
+    input:
+      url: "http://[::1]:8080"
+      allow_insecure: false
+    expected: ok
+
+  # --- Loopback lookalikes ---
+
+  - name: http_localhost_subdomain_refused
+    input:
+      url: "http://localhost.example.com"
+      allow_insecure: false
+    expected: refused
+
+  - name: http_loopback_ip_prefixed_name_refused
+    input:
+      url: "http://127.0.0.1.nip.io"
+      allow_insecure: false
+    expected: refused
+
+  - name: http_localhost_userinfo_refused
+    # `localhost` is the userinfo here; the host is ingest.example.com.
+    input:
+      url: "http://localhost@ingest.example.com"
+      allow_insecure: false
+    expected: refused
+
+  - name: http_unspecified_address_refused
+    # 0.0.0.0 is the unspecified address, not loopback.
+    input:
+      url: "http://0.0.0.0"
+      allow_insecure: false
+    expected: refused
+
+  # --- No host: invalid whatever the scheme and the opt-in ---
+
+  - name: http_empty_authority_invalid
+    input:
+      url: "http://"
+      allow_insecure: false
+    expected: invalid
+
+  - name: http_empty_authority_with_opt_in_invalid
+    input:
+      url: "http://"
+      allow_insecure: true
+    expected: invalid
+
+  - name: https_empty_authority_invalid
+    input:
+      url: "https://"
+      allow_insecure: false
+    expected: invalid
+
+  - name: https_empty_authority_with_opt_in_invalid
+    input:
+      url: "https://"
+      allow_insecure: true
+    expected: invalid
+
+  - name: https_path_without_host_invalid
+    input:
+      url: "https:///x"
+      allow_insecure: false
+    expected: invalid
+
+  - name: https_port_without_host_invalid
+    # Parses as a URI in both languages; the host check rejects it.
+    input:
+      url: "https://:8443"
+      allow_insecure: false
+    expected: invalid
+
+  - name: http_userinfo_and_port_without_host_with_opt_in_invalid
+    input:
+      url: "http://user@:8080"
+      allow_insecure: true
+    expected: invalid
