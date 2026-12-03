@@ -22,6 +22,14 @@ def _check(url, **kwargs):
     require_secure_url(url, setting=SETTING, opt_in=OPT_IN, **kwargs)
 
 
+def _refused_message(scheme, host, hint):
+    return (
+        f"{SETTING} uses {scheme}:// to {host}, which would send your "
+        f"Cerberus API key and events unencrypted. Use {hint}. "
+        f"To allow this for local testing, set {OPT_IN}."
+    )
+
+
 def _transport_warnings(caplog):
     return [
         r for r in caplog.records
@@ -42,13 +50,10 @@ def test_secure_schemes_pass(url):
 
 
 def test_plaintext_remote_refused():
+    # The message names the host only: lowercased, without port or path.
     with pytest.raises(InsecureTransportError) as exc:
-        _check("ws://api.example.com/ws/events")
-    message = str(exc.value)
-    assert "ws://" in message
-    assert "api.example.com" in message
-    assert SETTING in message
-    assert OPT_IN in message
+        _check("ws://API.Example.com:8001/ws/events?x=1")
+    assert str(exc.value) == _refused_message("ws", "api.example.com", "wss://")
 
 
 def test_error_is_value_error():
@@ -118,7 +123,7 @@ def test_userinfo_localhost_lookalike_refused():
     with pytest.raises(InsecureTransportError) as exc:
         _check("http://localhost@ingest.example.com")
     message = str(exc.value)
-    assert "ingest.example.com" in message
+    assert message == _refused_message("http", "ingest.example.com", "https://")
     assert "localhost@" not in message
 
 
@@ -230,7 +235,7 @@ def test_message_never_echoes_credentials():
     message = str(exc.value)
     assert "hunter2" not in message
     assert "token=abc" not in message
-    assert "ingest.example.com" in message
+    assert message == _refused_message("http", "ingest.example.com", "https://")
 
 
 @pytest.mark.parametrize("host", ["localhost", "LOCALHOST", "127.0.0.1", "127.9.9.9", "::1"])
