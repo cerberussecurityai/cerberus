@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cerberus-envoy-ai-gateway"
-version = "0.1.0"
+version = "0.2.0"
 description = "OTLP trace bridge that ships Envoy AI Gateway LLM and MCP traffic to the Cerberus platform"
 readme = "README.md"
 license = "MIT"
@@ -35,7 +35,7 @@ classifiers = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "cerberus-core>=0.1.1",
+    "cerberus-core>=0.1.3",
     "fastapi>=0.110",
     "uvicorn>=0.29",
     "httpx>=0.27",

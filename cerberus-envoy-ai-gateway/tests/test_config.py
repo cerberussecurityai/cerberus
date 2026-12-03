@@ -137,8 +137,40 @@ def test_ingest_service_requires_scheme(monkeypatch):
         Config.from_env()
 
 
-def test_extra_attributes_parsed_and_deduped(monkeypatch):
+def test_refuses_plaintext_ingest_service(monkeypatch):
+    monkeypatch.setenv("CERBERUS_TOKEN", "sk_test")
     monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "http://ingest.test")
+    with pytest.raises(ConfigError, match="CERBERUS_ALLOW_INSECURE_TRANSPORT") as excinfo:
+        Config.from_env()
+    assert "http://ingest.test" not in str(excinfo.value)
+
+
+def test_refuses_plaintext_backend_url(monkeypatch):
+    monkeypatch.setenv("CERBERUS_TOKEN", "sk_test")
+    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "https://ingest.test")
+    monkeypatch.setenv("CERBERUS_BACKEND_URL", "http://ingest.test")
+    with pytest.raises(ConfigError, match="CERBERUS_BACKEND_URL"):
+        Config.from_env()
+
+
+def test_allows_loopback_ingest(monkeypatch):
+    monkeypatch.setenv("CERBERUS_TOKEN", "sk_test")
+    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "http://127.0.0.1:9089")
+    assert Config.from_env().ingest_service == "http://127.0.0.1:9089"
+
+
+def test_opt_in_allows_plaintext(monkeypatch):
+    monkeypatch.setenv("CERBERUS_TOKEN", "sk_test")
+    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "http://stub-ingest:9089")
+    monkeypatch.setenv("CERBERUS_BACKEND_URL", "http://stub-ingest:9089")
+    monkeypatch.setenv("CERBERUS_ALLOW_INSECURE_TRANSPORT", "true")
+    config = Config.from_env()
+    assert config.ingest_service == "http://stub-ingest:9089"
+    assert config.backend_url == "http://stub-ingest:9089"
+
+
+def test_extra_attributes_parsed_and_deduped(monkeypatch):
+    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "https://ingest.test")
     monkeypatch.setenv("CERBERUS_TOKEN", "sk_test")
     monkeypatch.setenv("CERBERUS_EXTRA_ATTRIBUTES", " a.b , c.d ,a.b, ,")
     config = Config.from_env()
@@ -149,7 +181,7 @@ def test_extra_attribute_name_length_is_capped(monkeypatch):
     # The name becomes an unsheddable custom_data key. Values are bounded in the
     # pipeline; an unbounded name would blow the event cap and silently drop
     # every event carrying that attribute.
-    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "http://ingest.test")
+    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "https://ingest.test")
     monkeypatch.setenv("CERBERUS_TOKEN", "sk_test")
     monkeypatch.setenv("CERBERUS_EXTRA_ATTRIBUTES", "a." + "x" * MAX_EXTRA_ATTRIBUTE_NAME_CHARS)
     with pytest.raises(ConfigError, match="over the"):
@@ -157,21 +189,21 @@ def test_extra_attribute_name_length_is_capped(monkeypatch):
 
 
 def test_normal_attribute_names_are_unaffected(monkeypatch):
-    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "http://ingest.test")
+    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "https://ingest.test")
     monkeypatch.setenv("CERBERUS_TOKEN", "sk_test")
     monkeypatch.setenv("CERBERUS_EXTRA_ATTRIBUTES", "corr.session,tenant.id")
     assert Config.from_env().extra_attributes == ("corr.session", "tenant.id")
 
 
 def test_extra_attributes_default_empty(monkeypatch):
-    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "http://ingest.test")
+    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "https://ingest.test")
     monkeypatch.setenv("CERBERUS_TOKEN", "sk_test")
     monkeypatch.delenv("CERBERUS_EXTRA_ATTRIBUTES", raising=False)
     assert Config.from_env().extra_attributes == ()
 
 
 def test_extra_attributes_rejects_oversized_list(monkeypatch):
-    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "http://ingest.test")
+    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "https://ingest.test")
     monkeypatch.setenv("CERBERUS_TOKEN", "sk_test")
     monkeypatch.setenv(
         "CERBERUS_EXTRA_ATTRIBUTES", ",".join(f"a{i}" for i in range(MAX_EXTRA_ATTRIBUTES + 1))
@@ -181,7 +213,7 @@ def test_extra_attributes_rejects_oversized_list(monkeypatch):
 
 
 def test_secret_fetch_knobs_parsed(monkeypatch):
-    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "http://ingest.test")
+    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "https://ingest.test")
     monkeypatch.setenv("CERBERUS_TOKEN", "sk_test")
     monkeypatch.setenv("CERBERUS_SECRET_FETCH_ATTEMPTS", "6")
     monkeypatch.setenv("CERBERUS_SECRET_FETCH_TIMEOUT_MS", "3000")
@@ -193,7 +225,7 @@ def test_secret_fetch_knobs_parsed(monkeypatch):
 
 
 def test_secret_fetch_knob_defaults(monkeypatch):
-    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "http://ingest.test")
+    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "https://ingest.test")
     monkeypatch.setenv("CERBERUS_TOKEN", "sk_test")
     config = Config.from_env()
     assert config.secret_fetch_attempts == 4
@@ -213,7 +245,7 @@ def test_secret_fetch_knob_defaults(monkeypatch):
     ],
 )
 def test_secret_fetch_knobs_out_of_range_rejected(monkeypatch, name, value):
-    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "http://ingest.test")
+    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "https://ingest.test")
     monkeypatch.setenv("CERBERUS_TOKEN", "sk_test")
     monkeypatch.setenv(name, value)
     with pytest.raises(ConfigError):
@@ -221,7 +253,7 @@ def test_secret_fetch_knobs_out_of_range_rejected(monkeypatch, name, value):
 
 
 def test_hash_attributes_parsed(monkeypatch):
-    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "http://ingest.test")
+    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "https://ingest.test")
     monkeypatch.setenv("CERBERUS_TOKEN", "sk_test")
     monkeypatch.setenv("CERBERUS_HASH_ATTRIBUTES", "corr.session, tenant.id")
     config = Config.from_env()
@@ -231,7 +263,7 @@ def test_hash_attributes_parsed(monkeypatch):
 def test_attribute_cap_binds_on_the_union_of_both_lists(monkeypatch):
     # Each captured attribute occupies an unsheddable custom_data key, so the
     # cap has to cover both lists together, not each independently.
-    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "http://ingest.test")
+    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "https://ingest.test")
     monkeypatch.setenv("CERBERUS_TOKEN", "sk_test")
     half = MAX_EXTRA_ATTRIBUTES // 2 + 1
     monkeypatch.setenv("CERBERUS_EXTRA_ATTRIBUTES", ",".join(f"a{i}" for i in range(half)))
@@ -241,7 +273,7 @@ def test_attribute_cap_binds_on_the_union_of_both_lists(monkeypatch):
 
 
 def test_overlapping_lists_count_once_toward_the_cap(monkeypatch):
-    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "http://ingest.test")
+    monkeypatch.setenv("CERBERUS_INGEST_SERVICE", "https://ingest.test")
     monkeypatch.setenv("CERBERUS_TOKEN", "sk_test")
     names = ",".join(f"a{i}" for i in range(MAX_EXTRA_ATTRIBUTES))
     monkeypatch.setenv("CERBERUS_EXTRA_ATTRIBUTES", names)

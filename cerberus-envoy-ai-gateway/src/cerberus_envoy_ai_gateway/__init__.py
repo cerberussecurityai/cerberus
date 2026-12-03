@@ -5,4 +5,4 @@ MCP spans to Cerberus events, and ships them to the Cerberus backend's
 batch ingest endpoint.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
