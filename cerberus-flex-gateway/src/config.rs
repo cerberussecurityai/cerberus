@@ -47,6 +47,13 @@ pub struct Config {
     #[serde(default, deserialize_with = "pdk::serde::deserialize_service_opt")]
     pub backend_url: Option<pdk::hl::Service>,
 
+    /// Allow `ingestService` / `backendUrl` to use a plaintext scheme to
+    /// a non-loopback host. Default: false — such a config is refused at
+    /// load, since the API key and events would travel unencrypted.
+    /// For local testing only.
+    #[serde(default)]
+    pub allow_insecure_transport: bool,
+
     /// Header to read client IP from. Default: X-Forwarded-For.
     #[serde(default = "default_client_ip_header")]
     pub client_ip_header: String,
@@ -208,13 +215,87 @@ const SENSITIVE_CONFIG_KEYS: [&str; 2] = ["token", "secretKey"];
 /// carries `token` and `secretKey`, and the PDK runtime writes a failed
 /// configure to the gateway log at Error level. See
 /// [`redact_parse_error`] for the value scrubbing on top of that.
+///
+/// A config that parses is also refused when `ingestService` or
+/// `backendUrl` would send the API key and events unencrypted (see
+/// [`require_secure`]).
 pub fn parse(bytes: &[u8]) -> anyhow::Result<Config> {
-    serde_json::from_slice::<Config>(bytes).map_err(|err| {
+    let config = serde_json::from_slice::<Config>(bytes).map_err(|err| {
         anyhow::anyhow!(
             "cerberus-flex-gateway: failed to parse config: {}",
             redact_parse_error(bytes, &err)
         )
-    })
+    })?;
+    let allow = config.allow_insecure_transport;
+    require_secure(&config.ingest_service, "ingestService", allow)?;
+    if let Some(backend) = config.backend_url.as_ref() {
+        require_secure(backend, "backendUrl", allow)?;
+    }
+    Ok(config)
+}
+
+// ---------------------------------------------------------------------
+// Plaintext transport refusal
+// ---------------------------------------------------------------------
+
+/// Config setting that permits plaintext to a non-loopback host, as
+/// named in the refusal message.
+const INSECURE_TRANSPORT_OPT_IN: &str = "allowInsecureTransport: true";
+
+/// Refuse a service URL that would send the API key and events
+/// unencrypted.
+///
+/// `https` and `wss` (case-insensitive) always pass. Any other scheme
+/// passes only for a loopback host or when `allow` is true. The error
+/// names the setting, the scheme and the host — never the full URL, so
+/// userinfo, paths and query strings are not echoed into the log.
+fn require_secure(service: &pdk::hl::Service, setting: &str, allow: bool) -> anyhow::Result<()> {
+    let uri = service.uri();
+    let scheme = uri.scheme().to_ascii_lowercase();
+    if scheme == "https" || scheme == "wss" || allow {
+        return Ok(());
+    }
+    let host = authority_host(uri.authority());
+    if is_loopback_host(host) {
+        return Ok(());
+    }
+    let host = host.to_ascii_lowercase();
+    Err(anyhow::anyhow!(
+        "cerberus-flex-gateway: {setting} uses {scheme}:// to {host}, which would send your \
+         Cerberus API key and events unencrypted. Use https:// or wss://. To allow this for \
+         local testing, set {INSECURE_TRANSPORT_OPT_IN}."
+    ))
+}
+
+/// The host of a URI authority (`[userinfo@]host[:port]`), with the
+/// userinfo and port dropped and IPv6 brackets removed.
+fn authority_host(authority: &str) -> &str {
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host_port)| host_port);
+    match host_port.strip_prefix('[') {
+        Some(bracketed) => bracketed
+            .split_once(']')
+            .map_or(bracketed, |(host, _)| host),
+        None => host_port
+            .split_once(':')
+            .map_or(host_port, |(host, _)| host),
+    }
+}
+
+/// True for exactly `localhost` (case-insensitive), any address in
+/// `127.0.0.0/8`, and `::1` (bracketed or not). Names that merely start
+/// with or contain a loopback value, such as `localhost.example.com` or
+/// `127.0.0.1.nip.io`, are not loopback.
+fn is_loopback_host(host: &str) -> bool {
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Render a config deserialization error for logging.
@@ -269,9 +350,8 @@ mod tests {
     use super::*;
 
     // Stand-ins for the sensitive fields so the scrubbing can be
-    // exercised without a Service-bearing Config (whose URL fields
-    // deserialize through the PDK host). `parse` itself is covered end
-    // to end by
+    // exercised on serde errors of any shape, independent of the full
+    // Config. The parse-failure path is also covered end to end by
     // pipeline_tests::config_parse_failure_does_not_log_sensitive_values.
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -337,6 +417,126 @@ mod tests {
     fn syntax_error_carries_no_config_content() {
         let msg = redacted::<Probe>(r#"{"token":"tok-4f9a","secretKey":"#);
         assert!(!msg.contains("tok-4f9a"), "{msg}");
+    }
+
+    // -----------------------------------------------------------------
+    // Plaintext transport refusal
+    // -----------------------------------------------------------------
+
+    fn accepted(json: &str) {
+        if let Err(err) = parse(json.as_bytes()) {
+            panic!("config must be accepted: {json}: {err:#}");
+        }
+    }
+
+    fn refusal(json: &str) -> String {
+        match parse(json.as_bytes()) {
+            Ok(_) => panic!("config must be refused: {json}"),
+            Err(err) => format!("{err:#}"),
+        }
+    }
+
+    fn ingest_config(url: &str) -> String {
+        format!(r#"{{"ingestService":"{url}","token":"test-api-key"}}"#)
+    }
+
+    #[test]
+    fn parse_refuses_http_ingest_to_remote_host() {
+        let msg =
+            refusal(r#"{"ingestService":"http://ingest.example.com","token":"t0k-must-not-log"}"#);
+        assert!(msg.contains("allowInsecureTransport"), "{msg}");
+        assert!(msg.contains("ingest.example.com"), "{msg}");
+        assert!(!msg.contains("t0k-must-not-log"), "{msg}");
+        assert!(
+            msg.contains(
+                "ingestService uses http:// to ingest.example.com, which would send your \
+                 Cerberus API key and events unencrypted. Use https:// or wss://. To allow \
+                 this for local testing, set allowInsecureTransport: true."
+            ),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn parse_accepts_https_ingest() {
+        accepted(&ingest_config("https://ingest.example.com"));
+        // The scheme check is case-insensitive.
+        accepted(&ingest_config("HTTPS://ingest.example.com:8443"));
+        accepted(
+            r#"{"ingestService":"https://ingest.example.com","backendUrl":"https://ingest.example.com","token":"test-api-key"}"#,
+        );
+    }
+
+    #[test]
+    fn parse_accepts_http_loopback() {
+        for url in [
+            "http://localhost:8080",
+            "http://LOCALHOST",
+            "http://127.0.0.1:9089",
+            "http://127.10.20.30",
+            "http://[::1]:8080",
+        ] {
+            accepted(&ingest_config(url));
+        }
+        accepted(
+            r#"{"ingestService":"https://ingest.example.com","backendUrl":"http://localhost:8080","token":"test-api-key"}"#,
+        );
+    }
+
+    #[test]
+    fn parse_accepts_http_with_opt_in() {
+        accepted(
+            r#"{"ingestService":"http://ingest.example.com","backendUrl":"http://ingest.example.com","token":"test-api-key","allowInsecureTransport":true}"#,
+        );
+    }
+
+    #[test]
+    fn parse_refuses_http_backend_url() {
+        let msg = refusal(
+            r#"{"ingestService":"https://ingest.example.com","backendUrl":"http://ingest.example.com","token":"test-api-key"}"#,
+        );
+        assert!(
+            msg.contains("backendUrl uses http:// to ingest.example.com"),
+            "{msg}"
+        );
+        assert!(msg.contains("allowInsecureTransport: true"), "{msg}");
+    }
+
+    #[test]
+    fn parse_refuses_lookalike_hosts() {
+        for url in ["http://localhost.example.com", "http://127.0.0.1.nip.io"] {
+            let msg = refusal(&ingest_config(url));
+            assert!(msg.contains("allowInsecureTransport"), "{url}: {msg}");
+        }
+    }
+
+    #[test]
+    fn parse_refuses_non_loopback_ip_and_other_plaintext_schemes() {
+        for (url, shown) in [
+            ("http://10.0.0.5:8080", "http:// to 10.0.0.5,"),
+            ("http://0.0.0.0", "http:// to 0.0.0.0,"),
+            ("http://[2001:db8::1]:8080", "http:// to 2001:db8::1,"),
+            (
+                "HTTP://Ingest.Example.com",
+                "http:// to ingest.example.com,",
+            ),
+            ("h2://ingest.example.com", "h2:// to ingest.example.com,"),
+        ] {
+            let msg = refusal(&ingest_config(url));
+            assert!(msg.contains(shown), "{url}: {msg}");
+        }
+    }
+
+    #[test]
+    fn parse_error_omits_userinfo_and_query() {
+        let msg = refusal(&ingest_config(
+            "http://user:hunter2@ingest.example.com/?k=v",
+        ));
+        assert!(msg.contains("to ingest.example.com,"), "{msg}");
+        assert!(
+            !msg.contains("hunter2") && !msg.contains("user:") && !msg.contains("k=v"),
+            "{msg}"
+        );
     }
 
     /// `make build-asset-files` regenerates src/generated/config.rs and

@@ -39,7 +39,7 @@ static HARNESS_LOCK: Mutex<()> = Mutex::new(());
 // No secretKey / backendUrl → secret resolves to None, so Authorization
 // must redact (not hash) and source IP ships raw.
 fn config() -> String {
-    format!(r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key"}}"#)
+    format!(r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key"}}"#)
 }
 
 // Drive `request`, then advance past one flush interval (default 2000ms)
@@ -154,7 +154,7 @@ fn post_request_produces_sanitized_event() {
 // (Envoy presents header names lowercased).
 fn allowlist_config() -> String {
     format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","captureHeaders":["content-type","X-CUSTOM","Authorization","cookie"]}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","captureHeaders":["content-type","X-CUSTOM","Authorization","cookie"]}}"#
     )
 }
 
@@ -204,7 +204,7 @@ fn header_allowlist_filters_headers_map() {
 #[test]
 fn header_allowlist_empty_array_captures_all() {
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","captureHeaders":[]}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","captureHeaders":[]}}"#
     );
     let req = UnitHttpRequest::get()
         .with_header(":scheme", "https")
@@ -227,7 +227,7 @@ fn header_allowlist_blank_entries_capture_all() {
     // bug or an empty row in the Anypoint UI array editor) collapses to
     // capture-all — the documented fail-open, surfaced by a startup warning.
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","captureHeaders":["  ", ""]}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","captureHeaders":["  ", ""]}}"#
     );
     let req = UnitHttpRequest::get()
         .with_header(":scheme", "https")
@@ -244,7 +244,7 @@ fn header_allowlist_blank_entries_capture_all() {
 #[test]
 fn header_allowlist_no_survivors_omits_headers_field() {
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","captureHeaders":["x-never-sent"]}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","captureHeaders":["x-never-sent"]}}"#
     );
     let req = UnitHttpRequest::get()
         .with_header(":scheme", "https")
@@ -269,7 +269,7 @@ fn custom_pii_rules_scrub_params_and_body() {
     // params and JSON bodies. secretKey present → the hash-action rule
     // must produce a digest, not a redaction.
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","secretKey":"test-hmac-secret","customSensitiveKeys":["member_number"],"customPiiPatterns":[{{"pattern":"\\b\\d{{3}}-\\d{{2}}-\\d{{4}}\\b","label":"ssn"}},{{"pattern":"^ACC-\\d+$","label":"account","action":"hash"}}]}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","secretKey":"test-hmac-secret","customSensitiveKeys":["member_number"],"customPiiPatterns":[{{"pattern":"\\b\\d{{3}}-\\d{{2}}-\\d{{4}}\\b","label":"ssn"}},{{"pattern":"^ACC-\\d+$","label":"account","action":"hash"}}]}}"#
     );
     let req = UnitHttpRequest::post()
         .with_header(":scheme", "https")
@@ -302,7 +302,7 @@ fn invalid_custom_pii_pattern_fails_policy_load() {
     // A rule that fails to compile must fail policy load (no events, no
     // silent not-scrubbing) — mirrors PathFilter's bad-glob behavior.
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","customPiiPatterns":[{{"pattern":"([unclosed"}}]}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","customPiiPatterns":[{{"pattern":"([unclosed"}}]}}"#
     );
     assert!(
         capture_events_with_config(minimal_post(), config).is_none(),
@@ -317,7 +317,7 @@ fn config_parse_failure_does_not_log_sensitive_values() {
     // failure at Error level: the message must name the problem but carry
     // neither the config nor the sensitive values in it.
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"tok-must-not-log-4f9a","secretKey":"sk-must-not-log-77c1","tokn":"typo"}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"tok-must-not-log-4f9a","secretKey":"sk-must-not-log-77c1","tokn":"typo"}}"#
     );
     let (events, logs) =
         run_pipeline_multi(vec![minimal_post()], config, UnitHttpResponse::new(200));
@@ -330,6 +330,28 @@ fn config_parse_failure_does_not_log_sensitive_values() {
     assert!(
         !logs.contains("tok-must-not-log-4f9a") && !logs.contains("sk-must-not-log-77c1"),
         "sensitive config values must not reach the log: {logs}"
+    );
+}
+
+#[test]
+fn plaintext_ingest_to_remote_host_fails_policy_load() {
+    // Without allowInsecureTransport, http:// to a non-loopback host is
+    // refused at load: the API key and events never leave unencrypted.
+    let config = format!(
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"tok-must-not-log-4f9a"}}"#
+    );
+    let (events, logs) =
+        run_pipeline_multi(vec![minimal_post()], config, UnitHttpResponse::new(200));
+    assert!(events.is_empty(), "policy must not load over plaintext");
+    let logs = logs.join("\n");
+    assert!(
+        logs.contains("ingestService uses http:// to")
+            && logs.contains("allowInsecureTransport: true"),
+        "refusal must be logged with the setting and the opt-in: {logs}"
+    );
+    assert!(
+        !logs.contains("tok-must-not-log-4f9a"),
+        "the API key must not reach the log: {logs}"
     );
 }
 
@@ -357,7 +379,7 @@ fn minimal_post() -> UnitHttpRequest {
 // etc. — passed through verbatim so tests can exercise the clamp).
 fn config_with_sample_rate(rate: &str) -> String {
     format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","sampleRate":{rate}}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","sampleRate":{rate}}}"#
     )
 }
 
@@ -433,7 +455,7 @@ fn ai_prompt_body_withheld_when_disabled() {
         .with_body(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#);
 
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","captureAiContent":false}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","captureAiContent":false}}"#
     );
     let events = capture_events_with_config(req, config).expect("expected a flushed batch");
     assert_eq!(events.len(), 1);
@@ -462,7 +484,7 @@ fn ai_prompt_shaped_body_on_custom_path_withheld_when_disabled() {
         .with_body(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#);
 
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","captureAiContent":false}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","captureAiContent":false}}"#
     );
     let events = capture_events_with_config(req, config).expect("expected a flushed batch");
     assert_eq!(events.len(), 1);
@@ -486,7 +508,7 @@ fn ai_prompt_shaped_body_on_custom_path_withheld_when_disabled() {
 
 fn response_capture_config() -> String {
     format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","captureResponseBody":true}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","captureResponseBody":true}}"#
     )
 }
 
@@ -600,7 +622,7 @@ fn response_sse_within_budget_ships_raw_string() {
 fn response_sse_truncated_with_tiny_budgets() {
     let sse = "data: 0123456789abcdefghijklmnopqrstuvwxyz\n\n"; // 44 bytes
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","captureResponseBody":true,"responseHeadBytes":10,"responseTailBytes":8}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","captureResponseBody":true,"responseHeadBytes":10,"responseTailBytes":8}}"#
     );
     let upstream = UnitHttpResponse::new(200)
         .with_header("content-type", "text/event-stream")
@@ -626,7 +648,7 @@ fn response_oversized_json_document_truncates_too() {
     // over-budget JSON body yields the marker, not a parse attempt.
     let big = format!(r#"{{"data":"{}"}}"#, "x".repeat(100));
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","captureResponseBody":true,"responseHeadBytes":16,"responseTailBytes":8}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","captureResponseBody":true,"responseHeadBytes":16,"responseTailBytes":8}}"#
     );
     let upstream = UnitHttpResponse::new(200)
         .with_header("content-type", "application/json")
@@ -650,7 +672,7 @@ fn response_oversized_json_document_truncates_too() {
 #[test]
 fn response_llm_path_withheld_when_ai_capture_disabled() {
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","captureResponseBody":true,"captureAiContent":false}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","captureResponseBody":true,"captureAiContent":false}}"#
     );
     let req = UnitHttpRequest::post()
         .with_header(":scheme", "https")
@@ -681,7 +703,7 @@ fn response_sse_on_custom_path_withheld_when_request_was_ai_suppressed() {
     // check, so the request-side decision must carry over: model output
     // is withheld too.
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","captureResponseBody":true,"captureAiContent":false}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","captureResponseBody":true,"captureAiContent":false}}"#
     );
     let req = UnitHttpRequest::post()
         .with_header(":scheme", "https")
@@ -712,7 +734,7 @@ fn response_completion_json_on_custom_path_withheld_without_prompt_shaped_reques
     // OpenAI-shaped completion. captureAiContent: false must still withhold
     // it — the response-shape check is what does that.
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","captureResponseBody":true,"captureAiContent":false}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","captureResponseBody":true,"captureAiContent":false}}"#
     );
     let req = UnitHttpRequest::post()
         .with_header(":scheme", "https")
@@ -821,7 +843,7 @@ fn response_budgets_clamp_to_schema_maximum() {
     // an unbounded accumulator: a 60 KB body under a "1 MB" head budget
     // must still truncate at 49152.
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","captureResponseBody":true,"responseHeadBytes":1048576,"responseTailBytes":0}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","captureResponseBody":true,"responseHeadBytes":1048576,"responseTailBytes":0}}"#
     );
     let big = "x".repeat(60_000);
     let upstream = UnitHttpResponse::new(200)
@@ -843,7 +865,7 @@ fn response_truncated_completion_on_custom_path_withheld_when_ai_capture_off() {
     // shaped request: the pre-stream gate can't see the shape, so the
     // finalizer's head sniff must withhold the truncated model output.
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","captureResponseBody":true,"captureAiContent":false,"responseHeadBytes":256,"responseTailBytes":128}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","captureResponseBody":true,"captureAiContent":false,"responseHeadBytes":256,"responseTailBytes":128}}"#
     );
     let req = UnitHttpRequest::post()
         .with_header(":scheme", "https")
@@ -912,7 +934,7 @@ fn response_header_allowlist_captures_default_mcp_session_id() {
 #[test]
 fn response_header_allowlist_empty_captures_none() {
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","captureResponseHeaders":[]}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","captureResponseHeaders":[]}}"#
     );
     let upstream = UnitHttpResponse::new(200)
         .with_header("mcp-session-id", "4bbd920a-sess")
@@ -932,7 +954,7 @@ fn response_header_allowlist_sensitive_header_still_redacts() {
     // Listing a sensitive response header controls presence, not value —
     // same contract as the request-side allowlist.
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","captureResponseHeaders":["Set-Cookie","X-Trace-Id"]}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","captureResponseHeaders":["Set-Cookie","X-Trace-Id"]}}"#
     );
     let upstream = UnitHttpResponse::new(200)
         .with_header("set-cookie", "sid=supersecret")
@@ -953,7 +975,7 @@ fn response_header_allowlist_multi_value_collapses_after_sanitization() {
     // with ", " AFTER per-value sanitization — same contract as request
     // headers, exercised here in the direction where Set-Cookie lives.
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","captureResponseHeaders":["set-cookie","x-shard"]}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","captureResponseHeaders":["set-cookie","x-shard"]}}"#
     );
     let upstream = UnitHttpResponse::new(200)
         .with_header("set-cookie", "sid=one")
@@ -975,7 +997,7 @@ fn response_header_allowlist_absent_header_omits_field_or_key() {
     // Allowlisted-but-absent headers simply don't appear: no key when others
     // are present, and no response_headers field at all when none matched.
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","captureResponseHeaders":["mcp-session-id","x-trace-id"]}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","captureResponseHeaders":["mcp-session-id","x-trace-id"]}}"#
     );
     let upstream = UnitHttpResponse::new(200)
         .with_header("x-trace-id", "t-1")
@@ -1088,7 +1110,7 @@ fn run_pipeline_multi(
 fn session_sampling_config(rate: f64) -> String {
     // sampleBy defaults to "session"; token matches keyed-key searches.
     format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","sampleRate":{rate}}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","sampleRate":{rate}}}"#
     )
 }
 
@@ -1332,7 +1354,7 @@ fn principal_tier_consistent_across_replicas() {
 #[test]
 fn user_id_tier_stamps_provenance() {
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","sampleRate":0.5,"userIdHeader":"X-User-Id"}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","sampleRate":0.5,"userIdHeader":"X-User-Id"}}"#
     );
     let reqs: Vec<UnitHttpRequest> = (0..12)
         .map(|i| {
@@ -1361,7 +1383,7 @@ fn session_key_header_keys_the_decision_without_shipping() {
     let kept = find_key(domain, "conv-keep-", 0.5, true);
     let dropped = find_key(domain, "conv-drop-", 0.5, false);
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","sampleRate":0.5,"sessionKeyHeader":["X-Conversation-Id"]}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","sampleRate":0.5,"sessionKeyHeader":["X-Conversation-Id"]}}"#
     );
 
     let make = |conv: &str| {
@@ -1444,7 +1466,7 @@ fn llm_paths_sample_per_request_even_in_session_mode() {
 #[test]
 fn sample_by_request_ignores_session_keys() {
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","sampleRate":0.5,"sampleBy":"request"}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","sampleRate":0.5,"sampleBy":"request"}}"#
     );
     // Same session id on every request: session mode would decide these
     // all-or-nothing; request mode flips a coin each time.
@@ -1491,7 +1513,7 @@ fn decision_independent_of_capture_response_headers() {
     // header, and the kept handshake still carries session_id.
     let kept = find_key(DOMAIN_SESSION, "rawread-keep-", 0.5, true);
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","sampleRate":0.5,"captureResponseHeaders":[]}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","sampleRate":0.5,"captureResponseHeaders":[]}}"#
     );
     let upstream = UnitHttpResponse::new(200)
         .with_header("content-type", "application/json")
@@ -1528,7 +1550,7 @@ fn sampling_keys_derive_from_resolved_secret_when_present() {
         })
         .expect("a session id kept under the secret but dropped under the token");
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","secretKey":"{secret}","sampleRate":0.5}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","secretKey":"{secret}","sampleRate":0.5}}"#
     );
     let (events, _) = run_pipeline_multi(
         vec![mcp_tools_call_request(&sid)],
@@ -1555,7 +1577,7 @@ fn session_key_header_outranks_llm_carve_out() {
     let kept = find_key(domain, "00-keeptrace-", 0.5, true);
     let dropped = find_key(domain, "00-droptrace-", 0.5, false);
     let config = format!(
-        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","token":"test-api-key","sampleRate":0.5,"sessionKeyHeader":["traceparent"]}}"#
+        r#"{{"ingestService":"http://{INGEST_AUTHORITY}","allowInsecureTransport":true,"token":"test-api-key","sampleRate":0.5,"sessionKeyHeader":["traceparent"]}}"#
     );
     let make = |trace: &str| {
         UnitHttpRequest::post()

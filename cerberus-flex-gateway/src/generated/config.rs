@@ -12,6 +12,8 @@ pub struct CustomPiiPatterns0Config {
 }
 #[derive(Deserialize, Clone, Debug)]
 pub struct Config {
+    #[serde(alias = "allowInsecureTransport")]
+    pub allow_insecure_transport: Option<bool>,
     #[serde(
         alias = "backendUrl",
         default,

@@ -89,7 +89,9 @@ Once published, apply it to an API instance in **Anypoint API Manager**:
    tab → select **cerberus-flex-gateway**.
 2. Fill the config form (rendered from the policy's schema). Minimum:
    - `ingestService` — your Cerberus backend URL (the policy POSTs to
-     `<ingestService>/v1/ingest/batch`).
+     `<ingestService>/v1/ingest/batch`). Use an `https://` URL: the
+     policy refuses to load with a plaintext `http://` URL (see
+     "Enforcing TLS 1.3 to Cerberus" below).
    - `token` — your Cerberus API key (sent as `X-API-Key`).
 3. Apply, then drive traffic and confirm events land in your Cerberus dashboard.
 
@@ -146,10 +148,12 @@ gateway-wide. It governs the outbound calls of *every* policy on the gateway
 the Cerberus policy. Confirm all your policy upstreams support TLS 1.3 first.
 It is not configurable on MuleSoft-managed Flex Gateway.
 
-The pin governs TLS connections only — it does nothing for a plaintext
-`http://` URL, which the policy schema accepts for local testing. For the
-guarantee to mean anything, `ingestService` (and `backendUrl`, if set) must be
-`https://` URLs.
+The pin governs TLS connections only. Plaintext is refused by the policy
+itself: an `ingestService` or `backendUrl` that is not `https://` fails policy
+load, with an error naming the setting, scheme and host, unless the host is
+`localhost`, a `127.0.0.0/8` address or `::1`. Setting
+`allowInsecureTransport: true` lifts that check for local testing only — the
+API key and events would then travel unencrypted.
 
 With an `https://` ingest URL and the pin in place, verification is built in:
 the gateway refuses any handshake below TLS 1.3, so if events are arriving in

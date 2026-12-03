@@ -88,10 +88,11 @@ confirm events land in your Cerberus dashboard (see
 
 | Property | Required | Default | Purpose |
 |---|:---:|---|---|
-| `ingestService` | ✓ | — | Cerberus backend URL. The policy POSTs to `<ingestService>/v1/ingest/batch`. |
+| `ingestService` | ✓ | — | Cerberus backend URL. The policy POSTs to `<ingestService>/v1/ingest/batch`. Must be `https://`: plaintext `http://` to a host other than `localhost`, `127.0.0.0/8` or `::1` fails policy load unless `allowInsecureTransport` is `true`. |
 | `token` | ✓ | — | Cerberus API key. Sent as the `X-API-Key` header on outbound requests. Trimmed at config-parse time. |
 | `secretKey` | | — | HMAC key for hashing the `Authorization` header and `action: hash` PII rules. Inline alternative to `backendUrl`. Source IPs are never hashed (0.6.0+). |
-| `backendUrl` | | — | Base URL to fetch the HMAC key from at startup. 5-second timeout; failure logs and falls back to redaction. Use `https://` in production. |
+| `backendUrl` | | — | Base URL to fetch the HMAC key from at startup. 5-second timeout; failure logs and falls back to redaction. Same `https://` requirement as `ingestService`. |
+| `allowInsecureTransport` | | `false` | Allow `http://` for `ingestService` / `backendUrl` to a non-loopback host. For local testing only: the API key and events would travel unencrypted. |
 | `customSensitiveKeys` | | `[]` | Extra field names (case-insensitive) redacted in query params and JSON bodies, additive to the built-in `SENSITIVE_KEYS` floor. Matching a key redacts its entire value, subtrees included. |
 | `customPiiPatterns` | | `[]` | Regex scrubbing rules (`{pattern, label, action: redact\|hash, scope: keys\|values\|both}`) applied to query params and JSON bodies. Invalid rules fail policy load. See "Custom PII scrubbing". |
 | `clientIpHeader` | | `X-Forwarded-For` | Header to read the client IP from (first hop). Falls back to Envoy connection source if absent. |
@@ -446,6 +447,16 @@ endpoint, which rejects < 1.2). Operators who must *guarantee* TLS ≥ 1.3 can
 pin `defaultTLS.outboundPolicyCalls.minversion: "1.3"` in a gateway
 `Configuration` resource — see `INSTALL.md` ("Enforcing TLS 1.3 to Cerberus")
 for the YAML and the gateway-wide scope caveat.
+
+Since 0.7.0 the policy refuses to send the API key and events in plaintext:
+an `ingestService` or `backendUrl` that is not `https://` fails policy load
+unless its host is `localhost`, a `127.0.0.0/8` address or `::1`, or
+`allowInsecureTransport` is `true` (local testing only). The error
+names the setting, scheme and host (never the full URL), for example:
+`ingestService uses http:// to ingest.example.com, which would send your
+Cerberus API key and events unencrypted. Use https:// or wss://. To allow
+this for local testing, set allowInsecureTransport: true.` Check this before
+upgrading a deployment that points at a plaintext URL.
 
 ## Verification
 
