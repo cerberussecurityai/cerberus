@@ -81,12 +81,12 @@ def require_secure_url(
 ) -> None:
     """Raise InsecureTransportError if ``url`` would send data unencrypted.
 
-    ``https`` and ``wss`` (case-insensitive) always pass. Any other scheme
+    ``https`` and ``wss`` (case-insensitive) pass for any host. Any other scheme
     passes only for a loopback host or when ``allow_insecure`` is True; a
     pass that relies on ``allow_insecure`` logs a warning.
 
-    A value that is not a string, cannot be parsed, or uses a plaintext
-    scheme without a host is refused as not a valid URL, even when
+    A value that is not a string, cannot be parsed, or has no host is
+    refused as not a valid URL, whatever its scheme and even when
     ``allow_insecure`` is True.
 
     Messages name the setting and opt-in, plus the scheme and host. They
@@ -101,10 +101,10 @@ def require_secure_url(
         host = parts.hostname
     except ValueError:
         raise _invalid_url(setting) from None
-    if scheme in _SECURE_SCHEMES:
-        return
     if not host:
         raise _invalid_url(setting)
+    if scheme in _SECURE_SCHEMES:
+        return
     if is_loopback_host(host):
         return
     if allow_insecure:

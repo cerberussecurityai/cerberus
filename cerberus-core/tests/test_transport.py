@@ -104,6 +104,16 @@ def test_url_without_host_refused(url, allow_insecure):
     assert "pass" not in message
 
 
+@pytest.mark.parametrize("url", ["https://", "https:///x", "wss://", "WSS://"])
+@pytest.mark.parametrize("allow_insecure", [False, True])
+def test_secure_scheme_without_host_refused(url, allow_insecure):
+    # The host check runs before the secure-scheme shortcut: a URL with
+    # no host is invalid whatever its scheme.
+    with pytest.raises(InsecureTransportError) as exc:
+        _check(url, allow_insecure=allow_insecure)
+    assert str(exc.value) == INVALID_URL_MESSAGE
+
+
 def test_userinfo_localhost_lookalike_refused():
     with pytest.raises(InsecureTransportError) as exc:
         _check("http://localhost@ingest.example.com")
