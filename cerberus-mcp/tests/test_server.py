@@ -106,8 +106,12 @@ class TestCerberusMCPInit:
         record = errors[0]
         message = record.getMessage()
         assert record.name == "cerberus_mcp.server"
-        assert "ingest.example.com" in message
-        assert "cerberus_config['ws_url']" in message
+        assert message == (
+            "[CerberusMCP] Monitoring disabled: cerberus_config['ws_url'] uses ws:// "
+            "to ingest.example.com, which would send your Cerberus API key and events "
+            "unencrypted. Use wss://. To allow this for local testing, set "
+            "cerberus_config['allow_insecure_transport'] = True."
+        )
         assert "tok-secret-value" not in message
         assert "/ws" not in caplog.text
 
