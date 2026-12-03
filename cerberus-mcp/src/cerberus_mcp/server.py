@@ -18,7 +18,7 @@ from weakref import WeakKeyDictionary
 
 from mcp.server.fastmcp import FastMCP
 
-from cerberus_core import hash_pii, normalize_ip
+from cerberus_core import InsecureTransportError, hash_pii, normalize_ip, parse_flag
 
 from .config import DEBUG_ENABLED, USER_AGENT
 from .structs import MCPEventData
@@ -140,7 +140,7 @@ class CerberusMCP(FastMCP):
             cerberus_config={
                 "token": "your-api-key",
                 "client_id": "your-client-id",
-                "ws_url": "ws://localhost:8765",
+                "ws_url": "wss://<your-ingest-host>/ws/events",
             }
         )
 
@@ -157,7 +157,10 @@ class CerberusMCP(FastMCP):
             cerberus_config: Cerberus configuration dict with keys:
                 - token: API key for authentication (required)
                 - client_id: Client identifier (required)
-                - ws_url: WebSocket URL for event_ingest (required)
+                - ws_url: WebSocket URL for event_ingest (required). Plaintext
+                  ws:// is refused for non-loopback hosts.
+                - allow_insecure_transport: set True to permit plaintext ws://
+                  to a non-loopback host (optional, default False)
                 - server_name: Override server name in events (optional)
             **kwargs: Additional arguments passed to FastMCP
         """
@@ -178,9 +181,16 @@ class CerberusMCP(FastMCP):
         self._schema_report_lock = threading.Lock()
 
         if token and client_id and ws_url:
-            init_client(ws_url, token, client_id)
-            if DEBUG_ENABLED:
-                logger.info(f"[CerberusMCP] Server '{self._server_name}' initialized with monitoring")
+            allow_insecure = parse_flag(self._cerberus_config.get('allow_insecure_transport'))
+            try:
+                init_client(ws_url, token, client_id, allow_insecure=allow_insecure)
+            except InsecureTransportError as e:
+                # Monitoring must never break the host application: log and
+                # continue without instrumentation.
+                logger.error(f"[CerberusMCP] Monitoring disabled: {e}")
+            else:
+                if DEBUG_ENABLED:
+                    logger.info(f"[CerberusMCP] Server '{self._server_name}' initialized with monitoring")
         else:
             logger.warning(
                 "[CerberusMCP] Monitoring disabled. Missing token, client_id, or ws_url "

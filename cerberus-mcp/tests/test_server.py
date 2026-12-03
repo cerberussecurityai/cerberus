@@ -70,7 +70,33 @@ class TestCerberusMCPInit:
     def test_initializes_transport_with_complete_config(self, mock_init):
         config = {"token": "tok", "client_id": "cid", "ws_url": "wss://backend:8765"}
         mcp = CerberusMCP("test-server", cerberus_config=config)
-        mock_init.assert_called_once_with("wss://backend:8765", "tok", "cid")
+        mock_init.assert_called_once_with(
+            "wss://backend:8765", "tok", "cid", allow_insecure=False
+        )
+
+    @patch("cerberus_mcp.server.init_client")
+    def test_allow_insecure_transport_is_forwarded(self, mock_init):
+        config = {
+            "token": "tok", "client_id": "cid", "ws_url": "ws://ingest.example.com/ws",
+            "allow_insecure_transport": "true",
+        }
+        CerberusMCP("test-server", cerberus_config=config)
+        mock_init.assert_called_once_with(
+            "ws://ingest.example.com/ws", "tok", "cid", allow_insecure=True
+        )
+
+    @patch("cerberus_mcp.transport._ensure_background_thread")
+    def test_server_refusal_logs_and_runs_unmonitored(self, mock_bg, caplog):
+        import logging
+        import cerberus_mcp.transport as transport_mod
+        config = {"token": "k", "client_id": "c", "ws_url": "ws://ingest.example.com/ws"}
+        with patch("cerberus_mcp.transport._ws_client", None):
+            with caplog.at_level(logging.ERROR, logger="cerberus_mcp.server"):
+                CerberusMCP("s", cerberus_config=config)
+            assert transport_mod._ws_client is None
+        errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert errors
+        assert "/ws" not in caplog.text
 
     @patch("cerberus_mcp.server.init_client")
     def test_does_not_initialize_with_missing_config(self, mock_init):
