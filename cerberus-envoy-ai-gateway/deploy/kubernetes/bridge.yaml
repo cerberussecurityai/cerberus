@@ -51,7 +51,7 @@ spec:
     spec:
       containers:
         - name: bridge
-          image: CHANGE-ME/cerberus-envoy-ai-gateway:0.1.0
+          image: CHANGE-ME/cerberus-envoy-ai-gateway:0.2.0
           ports:
             - containerPort: 4318
               name: otlp-http

@@ -20,7 +20,8 @@ use serde::Deserialize;
 
 use cerberus_flex_gateway::__test_exports::{
     content_type_is_json, hash_pii, is_sensitive_header_lower, keyed_decision, normalize_ip,
-    sanitize_value, sanitize_value_with, CompiledPiiRules, PathFilter, PiiPatternConfig,
+    parse_config, sanitize_value, sanitize_value_with, CompiledPiiRules, PathFilter,
+    PiiPatternConfig,
 };
 
 fn fixtures_dir() -> PathBuf {
@@ -340,6 +341,70 @@ fn parity_sample_decision() {
             keep, case.expected.keep,
             "case {:?}: keep={}, expected={}",
             case.name, keep, case.expected.keep
+        );
+    }
+}
+
+// ============================================================================
+// transport (the plaintext-transport refusal: cerberus_core.require_secure_url
+// in Python, config::parse's check of ingestService here)
+// ============================================================================
+
+#[derive(Deserialize)]
+struct TransportInput {
+    url: String,
+    allow_insecure: bool,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum TransportOutcome {
+    Ok,
+    Refused,
+    Invalid,
+}
+
+#[derive(Deserialize)]
+struct TransportCase {
+    name: String,
+    input: TransportInput,
+    expected: TransportOutcome,
+}
+
+/// Load a minimal config with the URL as `ingestService`, the way the
+/// policy checks it at load, and classify the result. The PDK's own URI
+/// parse error counts as `invalid`, like a URL that parses but has no
+/// host.
+fn transport_outcome(url: &str, allow_insecure: bool) -> TransportOutcome {
+    let config = serde_json::json!({
+        "ingestService": url,
+        "token": "parity-test-token",
+        "allowInsecureTransport": allow_insecure,
+    });
+    let message = match parse_config(config.to_string().as_bytes()) {
+        Ok(_) => return TransportOutcome::Ok,
+        Err(err) => format!("{err:#}"),
+    };
+    if message.starts_with("cerberus-flex-gateway: ingestService is not a valid URL. ")
+        || message.starts_with("cerberus-flex-gateway: failed to parse config: Error parsing ")
+    {
+        TransportOutcome::Invalid
+    } else if message.starts_with("cerberus-flex-gateway: ingestService uses ") {
+        TransportOutcome::Refused
+    } else {
+        panic!("unexpected config error for {url:?}: {message}")
+    }
+}
+
+#[test]
+fn parity_transport() {
+    let cases: Vec<TransportCase> = load("transport.yaml");
+    for case in cases {
+        let actual = transport_outcome(&case.input.url, case.input.allow_insecure);
+        assert_eq!(
+            actual, case.expected,
+            "case {:?}: url={:?} allow_insecure={}",
+            case.name, case.input.url, case.input.allow_insecure
         );
     }
 }

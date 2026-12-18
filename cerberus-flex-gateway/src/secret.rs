@@ -43,14 +43,6 @@ pub async fn resolve_secret(config: &Config, client: &HttpClient) -> Option<Stri
 
     let backend_service = config.backend_url.as_ref()?;
 
-    // Scheme check on the parsed URI so casing (e.g. `HTTPS://`) doesn't
-    // slip a plaintext warning past us.
-    if !backend_service.uri().scheme().eq_ignore_ascii_case("https") {
-        logger::warn!(
-            "cerberus-flex-gateway: backendUrl does not use https:// — token will be transmitted unencrypted"
-        );
-    }
-
     logger::info!(
         "cerberus-flex-gateway: fetching secret from backendUrl ({}{})",
         backend_service.uri().authority(),

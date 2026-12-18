@@ -14,6 +14,8 @@ import threading
 import queue as thread_queue
 import websockets
 
+from cerberus_core import require_secure_url
+
 from .config import DEBUG_ENABLED, EVENT_QUEUE_MAXSIZE
 
 logger = logging.getLogger(__name__)
@@ -124,21 +126,28 @@ class AsyncWebSocketClient:
 _ws_client = None
 
 
-def init_client(ws_url, api_key, client_id):
+def init_client(ws_url, api_key, client_id, *, allow_insecure=False):
     """Initialize the WebSocket client and start the background thread.
 
     Args:
-        ws_url: WebSocket URL for event_ingest backend
+        ws_url: WebSocket URL of the Cerberus ingest endpoint
         api_key: API key for authentication
         client_id: Client identifier
+        allow_insecure: Permit plaintext ws:// to a non-loopback host
+
+    Raises:
+        InsecureTransportError: if ws_url would send the API key in plaintext
+            to a non-loopback host and allow_insecure is not set. Raised before
+            any client is created.
     """
     global _ws_client
 
-    if ws_url.startswith('ws://'):
-        logger.warning(
-            "[CerberusMCP] WebSocket URL uses unencrypted ws:// scheme. "
-            "Use wss:// in production to protect API keys and event data in transit."
-        )
+    require_secure_url(
+        ws_url,
+        setting="cerberus_config['ws_url']",
+        opt_in="cerberus_config['allow_insecure_transport'] = True",
+        allow_insecure=allow_insecure,
+    )
 
     with _thread_lock:
         if _ws_client is not None:

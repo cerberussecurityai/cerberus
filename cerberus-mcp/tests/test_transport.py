@@ -72,6 +72,31 @@ class TestInitClient:
                 init_client("wss://backend:8765", "key", "cid")
         assert "Overwriting" not in caplog.text
 
+    @patch("cerberus_mcp.transport._ensure_background_thread")
+    def test_init_client_refuses_remote_ws(self, mock_bg):
+        """Plaintext ws:// to a non-loopback host is refused before any client exists."""
+        import cerberus_mcp.transport as transport_mod
+        from cerberus_core import InsecureTransportError
+        with patch("cerberus_mcp.transport._ws_client", None):
+            with pytest.raises(InsecureTransportError):
+                init_client("ws://ingest.example.com/ws", "k", "c")
+            assert transport_mod._ws_client is None
+        mock_bg.assert_not_called()
+
+    @patch("cerberus_mcp.transport._ensure_background_thread")
+    def test_init_client_allows_loopback(self, mock_bg):
+        import cerberus_mcp.transport as transport_mod
+        with patch("cerberus_mcp.transport._ws_client", None):
+            init_client("ws://localhost:8765/ws", "k", "c")
+            assert transport_mod._ws_client is not None
+
+    @patch("cerberus_mcp.transport._ensure_background_thread")
+    def test_init_client_opt_in(self, mock_bg):
+        import cerberus_mcp.transport as transport_mod
+        with patch("cerberus_mcp.transport._ws_client", None):
+            init_client("ws://ingest.example.com/ws", "k", "c", allow_insecure=True)
+            assert transport_mod._ws_client is not None
+
 
 class TestShutdown:
     """Tests for graceful shutdown behavior."""

@@ -33,6 +33,7 @@ services:
     environment:
       CERBERUS_INGEST_SERVICE: http://stub-ingest:9089
       CERBERUS_BACKEND_URL: http://stub-ingest:9089   # exercises the HMAC key fetch
+      CERBERUS_ALLOW_INSECURE_TRANSPORT: "true"       # the local stub speaks plaintext
       CERBERUS_TOKEN: sk_test_playground
       CERBERUS_USER_ID_ATTRIBUTE: user.id
       CERBERUS_CAPTURE_LLM_CONTENT: "true"            # demo: show sanitized prompts

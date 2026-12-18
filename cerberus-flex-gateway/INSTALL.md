@@ -89,7 +89,9 @@ Once published, apply it to an API instance in **Anypoint API Manager**:
    tab → select **cerberus-flex-gateway**.
 2. Fill the config form (rendered from the policy's schema). Minimum:
    - `ingestService` — your Cerberus backend URL (the policy POSTs to
-     `<ingestService>/v1/ingest/batch`).
+     `<ingestService>/v1/ingest/batch`). Use an `https://` URL: the
+     policy refuses to load with a plaintext `http://` URL (see
+     "Enforcing TLS 1.3 to Cerberus" below).
    - `token` — your Cerberus API key (sent as `X-API-Key`).
 3. Apply, then drive traffic and confirm events land in your Cerberus dashboard.
 
@@ -111,7 +113,10 @@ unknown fields, so copy the new `.wasm` onto the pod before (or
 together with) a config that sets newer options such as
 `captureResponseBody` — an old `.wasm` given a new config fails policy
 load. The reverse order is safe: a new `.wasm` with an old config runs
-with defaults. (Connected mode applies definition and implementation
+with defaults — except when upgrading to 0.7.0 with a plaintext
+`ingestService` or `backendUrl` (see [Upgrade](#upgrade)), where the new
+`.wasm` and an `allowInsecureTransport: true` config must be deployed
+together. (Connected mode applies definition and implementation
 atomically, so this ordering concern is Local-mode only.)
 
 ## Enforcing TLS 1.3 to Cerberus (optional hardening)
@@ -146,10 +151,12 @@ gateway-wide. It governs the outbound calls of *every* policy on the gateway
 the Cerberus policy. Confirm all your policy upstreams support TLS 1.3 first.
 It is not configurable on MuleSoft-managed Flex Gateway.
 
-The pin governs TLS connections only — it does nothing for a plaintext
-`http://` URL, which the policy schema accepts for local testing. For the
-guarantee to mean anything, `ingestService` (and `backendUrl`, if set) must be
-`https://` URLs.
+The pin governs TLS connections only. Plaintext is refused by the policy
+itself: an `ingestService` or `backendUrl` that is not `https://` fails policy
+load, with an error naming the setting, scheme and host, unless the host is
+`localhost`, a `127.0.0.0/8` address or `::1`. Setting
+`allowInsecureTransport: true` lifts that check for local testing only — the
+API key and events would then travel unencrypted.
 
 With an `https://` ingest URL and the pin in place, verification is built in:
 the gateway refuses any handshake below TLS 1.3, so if events are arriving in
@@ -164,6 +171,11 @@ A new bundle version is a new immutable Exchange version. Extract the new
 tarball and run `./install.sh --org-id <your-org-uuid>` again — it publishes the
 new version alongside the old. Then bump the policy version on your API instance
 in API Manager.
+
+Version 0.7.0 refuses an `http://` `ingestService` or `backendUrl` to a host
+other than `localhost`, `127.0.0.0/8` or `::1` unless the config sets
+`allowInsecureTransport: true`, so switch those URLs to `https://` before
+upgrading (set the opt-in only for local testing).
 
 ## Uninstall
 
@@ -183,6 +195,7 @@ in API Manager.
 | Publish says the version already exists | It's already installed — Exchange versions are immutable. Nothing to do (the installer treats this as success). |
 | Every batch 403s **after** applying the policy | The Cerberus `token` you entered in API Manager has surrounding whitespace (e.g. a trailing newline from copy-paste). The policy trims whitespace, but double-check the value. |
 | `SHA256SUMS verification failed` | The extracted bundle is incomplete or modified — re-download and re-extract. |
+| Policy fails to load with `ingestService uses http:// to …` (or `backendUrl uses …`) | Since 0.7.0 the policy refuses to send the API key and events in plaintext to a host other than `localhost`, `127.0.0.0/8` or `::1`. Point the setting at an `https://` URL. For local testing only, set `allowInsecureTransport: true`. |
 | An MCP server behind the gateway answers `421 Misdirected Request` to every request | Flex Gateway rewrites `Host` to the upstream address; the Python `mcp` SDK's DNS-rebinding protection (FastMCP 1.10+, `MCPServer` 2.x) only allows `localhost` / `127.0.0.1` / `[::1]` by default, and a direct health probe on the server's own port stays green. Give the server a `TransportSecuritySettings` whose `allowed_hosts` names the upstream address (and, for browser clients, whose `allowed_origins` names the sites those apps are served from — otherwise the 421 becomes a 403) — see [Fronting an MCP server](README.md#fronting-an-mcp-server). |
 
 For development/build details (Rust toolchain, local-mode, parity tests) see

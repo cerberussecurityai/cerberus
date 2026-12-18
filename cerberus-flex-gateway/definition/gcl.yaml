@@ -18,7 +18,7 @@ spec:
     ingestService:
       type: string
       format: service
-      description: "Cerberus backend URL (e.g. https://ingest.cerberus.example.com). The policy POSTs to {ingestService}/v1/ingest/batch. `format: service` causes Flex Gateway to register an Envoy cluster for this URL at policy load — required for outbound dispatch from the WASM filter."
+      description: "Cerberus backend URL (e.g. https://ingest.cerberus.example.com). The policy POSTs to {ingestService}/v1/ingest/batch. Must use https:// — plaintext http:// to a host other than localhost, 127.0.0.0/8 or ::1 fails policy load unless allowInsecureTransport is true. `format: service` causes Flex Gateway to register an Envoy cluster for this URL at policy load — required for outbound dispatch from the WASM filter."
     token:
       type: string
       description: "Cerberus API key. Sent as the X-API-Key header on outbound requests to the Cerberus backend."
@@ -38,7 +38,11 @@ spec:
     backendUrl:
       type: string
       format: service
-      description: "Optional. Cerberus backend to fetch the HMAC secret from at startup; the policy GETs {backendUrl}/api/secret-key. `format: service` registers an Envoy cluster for this URL at policy load — required for the init-time outbound fetch, since proxy-wasm only dispatches to registered clusters. Fetched once with a 5s timeout; failure logs a warning and falls back to redaction (Authorization becomes [REDACTED]). Use https:// in production. Typically the same host as ingestService."
+      description: "Optional. Cerberus backend to fetch the HMAC secret from at startup; the policy GETs {backendUrl}/api/secret-key. `format: service` registers an Envoy cluster for this URL at policy load — required for the init-time outbound fetch, since proxy-wasm only dispatches to registered clusters. Fetched once with a 5s timeout; failure logs a warning and falls back to redaction (Authorization becomes [REDACTED]). Must use https:// — plaintext http:// to a host other than localhost, 127.0.0.0/8 or ::1 fails policy load unless allowInsecureTransport is true. Typically the same host as ingestService."
+    allowInsecureTransport:
+      type: boolean
+      default: false
+      description: "Allow http:// for ingestService/backendUrl to a non-loopback host. For local testing only: the API key and events would travel unencrypted."
 
     # ---------------------------------------------------------------------
     # Custom PII scrubbing
