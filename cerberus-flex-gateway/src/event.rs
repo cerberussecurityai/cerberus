@@ -2,12 +2,31 @@
 // api_key is NOT serialized here — it rides as the X-API-Key header
 // on the batch POST (see sink.rs).
 //
-// `custom_data` is intentionally absent for now. See DEVELOPMENT.md
-// "Planned improvements" — the response-body mutation needed to extract
-// `_cerberus_metrics` is out of scope.
+// `custom_data` carries exactly one fixed key, `integration`
+// ("flex-gateway"), naming the integration that produced the event. It is
+// a constant: not configurable and never omitted. `_cerberus_metrics`
+// extraction is still out of scope (see DEVELOPMENT.md "Planned
+// improvements"), so nothing else is ever written into `custom_data`.
 
 use serde::Serialize;
 use std::collections::BTreeMap;
+
+/// Value of `custom_data.integration` on every event.
+pub const INTEGRATION: &str = "flex-gateway";
+
+/// The event's `custom_data` object: only the fixed integration marker.
+#[derive(Debug, Clone, Serialize)]
+pub struct CustomData {
+    pub integration: &'static str,
+}
+
+impl Default for CustomData {
+    fn default() -> Self {
+        Self {
+            integration: INTEGRATION,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CerberusEvent {
@@ -99,4 +118,50 @@ pub struct CerberusEvent {
     /// authorization | request. Present only when sampling is active.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sample_key: Option<&'static str>,
+
+    /// Always `{"integration": "flex-gateway"}`; see the header comment.
+    pub custom_data: CustomData,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn minimal() -> CerberusEvent {
+        CerberusEvent {
+            remote_addr: None,
+            endpoint: "/x".to_string(),
+            scheme: true,
+            method: "GET".to_string(),
+            timestamp: "2026-01-01T00:00:00Z".to_string(),
+            headers: None,
+            query_params: None,
+            body: None,
+            user_agent: None,
+            user_id: None,
+            status_code: None,
+            latency_ms: None,
+            response_headers: None,
+            response_body: None,
+            session_id: None,
+            sample_rate: None,
+            sample_key: None,
+            custom_data: CustomData::default(),
+        }
+    }
+
+    #[test]
+    fn serialized_event_carries_only_the_integration_marker() {
+        let value = serde_json::to_value(minimal()).unwrap();
+        let custom_data = value
+            .get("custom_data")
+            .and_then(|v| v.as_object())
+            .expect("custom_data must always be present");
+        assert_eq!(
+            custom_data.len(),
+            1,
+            "no other custom_data key: {custom_data:?}"
+        );
+        assert_eq!(custom_data["integration"], "flex-gateway");
+    }
 }
