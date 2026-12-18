@@ -466,6 +466,12 @@ connection source), normalized and unhashed: source IPs are not treated
 as PII. Policies before 0.6.0 HMAC'd it when a secret was configured;
 the backend stores those digests but cannot use them as addresses.
 
+Every event also carries `"custom_data": {"integration": "flex-gateway"}`
+(0.7.0+), naming the integration that produced it. It is a fixed
+constant: there is no configuration option for it and it is never
+omitted. `custom_data` holds nothing else; `_cerberus_metrics`
+extraction is not performed by this policy.
+
 ## Operational notes
 
 - **Delivery is at-most-once.** Failed batch POSTs are dropped without

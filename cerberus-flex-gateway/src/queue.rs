@@ -95,6 +95,7 @@ mod tests {
             session_id: None,
             sample_rate: None,
             sample_key: None,
+            custom_data: crate::event::CustomData::default(),
         }
     }
 

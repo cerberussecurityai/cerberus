@@ -101,7 +101,7 @@ use pdk::logger;
 use serde_json::Value;
 
 use crate::config::Config;
-use crate::event::CerberusEvent;
+use crate::event::{CerberusEvent, CustomData};
 use crate::path_filter::PathFilter;
 use crate::pii_rules::CompiledPiiRules;
 use crate::queue::EventQueue;
@@ -790,6 +790,7 @@ async fn request_filter(
         // handshakes (their sample_key arrives in response_filter).
         sample_rate: (ctx.config.sample_rate < 1.0).then_some(ctx.config.sample_rate),
         sample_key,
+        custom_data: CustomData::default(),
     };
 
     match pending_fallback {
