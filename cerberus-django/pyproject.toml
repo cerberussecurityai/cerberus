@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cerberus-django"
-version = "0.1.9"
+version = "0.1.10"
 description = "Django middleware for capturing and streaming HTTP request metrics via WebSocket"
 readme = "README.md"
 license = "MIT"
